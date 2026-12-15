@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="mist_top">#EBF1FE</color>
+    <color name="mist_bottom">#F6F7FC</color>
+    <color name="ink">#1E232E</color>
+    <color name="ink_muted">#4F5562</color>
+    <color name="ink_faint">#646974</color>
+    <color name="rule_light">#DCE0E8</color>
+    <color name="card_light">#CCFFFFFF</color>
+    <color name="primary">#4C6FA8</color>
+    <color name="on_primary">#FFFFFF</color>
+    <color name="primary_container">#D9E4F7</color>
+    <color name="perch_light">#E2E6F0</color>
+    <color name="danger">#A54743</color>
+</resources>
