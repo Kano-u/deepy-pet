@@ -26,7 +26,7 @@ class MainActivity : AppCompatActivity() {
 
     private val overlayPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { _ ->
-            // PetSettingsView.onResume() re-checks the permission and enables if the user granted it.
+            if (::settingsView.isInitialized) settingsView.onOverlayPermissionResult()
         }
 
     private val notificationPermissionLauncher =
@@ -56,8 +56,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleScrollExtra(intent: Intent?) {
-        if (intent?.getStringExtra(EXTRA_SCROLL_TO) == "picker") {
-            settingsView.scrollToPicker()
+        when (intent?.getStringExtra(EXTRA_SCROLL_TO)) {
+            "picker" -> settingsView.scrollToPicker()
+            "top" -> settingsView.scrollToTop()
         }
     }
 
@@ -73,10 +74,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
-        PetOverlayService.setAppForeground(this, false)
+        // A configuration change recreates this page; keep the overlay hidden across it.
+        if (!isChangingConfigurations) PetOverlayService.setAppForeground(this, false)
     }
 
-    // Called from PetSettingsView when the user turns on "App 外显示".
+    // Called from PetSettingsView when the user turns on "显示桌宠".
     fun requestOverlayPermission() {
         val intent = Intent(
             Settings.ACTION_MANAGE_OVERLAY_PERMISSION,

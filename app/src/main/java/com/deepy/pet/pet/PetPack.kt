@@ -27,9 +27,19 @@ enum class PetSize(val dp: Float) {
         const val CUSTOM_MIN = 15f
         const val CUSTOM_MAX = 90f
 
+        /** Initial custom body height, dp (also the reference app's default). */
+        const val DEFAULT_CUSTOM_DP = 30f
+
         /** A size key as [PetPush.size] holds it: a preset name, or `custom:<dp>`. */
         fun customDp(key: String?): Float? =
             key?.removePrefix("custom:")?.takeIf { it != key }?.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(CUSTOM_MIN, CUSTOM_MAX)
+
+        /** The custom height to show: the key's own value, else the remembered last custom value. */
+        fun rememberedCustomDp(sizeKey: String?, lastCustomDp: Float?): Float {
+            customDp(sizeKey)?.let { return it }
+            val last = lastCustomDp?.takeIf { it.isFinite() } ?: return DEFAULT_CUSTOM_DP
+            return last.coerceIn(CUSTOM_MIN, CUSTOM_MAX)
+        }
 
         /** Body height for a size key, dp. */
         fun dpOf(key: String?): Float = customDp(key) ?: fromName(key).dp
@@ -63,6 +73,12 @@ data class PetAnimation(
     val frames: List<PetFrame>,
     val loop: Boolean,
 ) {
+    /** The cell grid position of [cell] on the sheet (col, row). */
+    fun cellGrid(cell: Int): Pair<Int, Int> = (cell % cols) to (cell / cols)
+
+    /** The sheet cell referenced by the [frameIndex]-th entry of the playback list. */
+    fun cellAt(frameIndex: Int): Int? = frames.getOrNull(frameIndex)?.cell
+
     val totalMs: Long = frames.sumOf { it.ms.toLong() }
     val cells: Int get() = (frames.maxOfOrNull { it.cell } ?: 0) + 1
     val rows: Int get() = (cells + cols - 1) / cols
@@ -174,6 +190,9 @@ class PetPack(
 
     /** Pixel art kept at 1×: drawn at a whole number of physical pixels per art pixel, unfiltered. */
     val crisp: Boolean get() = pixelArt && scale == 1
+
+    /** Bitmap filtering used by both the overlay and the settings previews. */
+    val filterBitmap: Boolean get() = !crisp
 
     /**
      * Physical pixels per logical (art) pixel for [size] at [density] — the app's rule

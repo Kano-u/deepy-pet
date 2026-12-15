@@ -4,13 +4,14 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import com.deepy.pet.R
 import com.deepy.pet.data.PetLibrary
 import com.deepy.pet.data.PetPrefs
 import kotlin.random.Random
 
 /**
- * Standalone host for the pet pack: keeps the state machine in one calm place and
- * turns user actions into reactions and speech. Pack animations stay as authored.
+ * Standalone host for the pet pack: turns user actions into reactions and speech.
+ * Pack animations stay as authored; all speech comes from string resources.
  */
 class PetRuntime(
     context: Context,
@@ -21,13 +22,9 @@ class PetRuntime(
     private val appContext = context.applicationContext
     private val random = Random.Default
     private var pack: PetPack? = null
-    private var state = PetPack.IDLE
-    private var calmAt = SystemClock.uptimeMillis()
-    private var lastLeft = true
     private var bubble: SpeechSlot? = null
     private var reactionKey: String? = null
     private var reactionLoop = false
-    private var reactionSeq = 0
 
     private val bubbleOff = Runnable { clearBubble() }
     private val reactionOff = Runnable {
@@ -40,6 +37,9 @@ class PetRuntime(
         reloadPack()
     }
 
+    private fun str(id: Int, vararg args: Any): String =
+        if (args.isEmpty()) appContext.getString(id) else appContext.getString(id, *args)
+
     /** Re-publishes the current state after a display-only pref changed (no reset, no re-decode). */
     internal fun refreshPrefs() {
         if (prefs.quiet && bubble != null) {
@@ -51,46 +51,21 @@ class PetRuntime(
 
     fun reloadPack() {
         val id = prefs.packId
-        pack = if (id == "none") null else runCatching { PetLibrary.load(appContext, id) }.getOrNull()
+        pack = runCatching { PetLibrary.load(appContext, id) }.getOrNull()
         if (pack == null) {
-            state = PetPack.IDLE
             clearBubble()
             clearReaction()
         }
         publish(reactionKey, reactionLoop)
     }
 
-    fun currentPack(): PetPack? = pack
-
-    fun setState(next: String) {
-        if (next == state) return
-        state = next
-        calmAt = SystemClock.uptimeMillis()
-        // A state change ends a speech bubble and any one-off reaction; drag loops survive.
-        if (state != PetPack.IDLE) clearBubble()
-        if (reactionKey != null && !reactionLoop) {
-            main.removeCallbacks(reactionOff)
-            reactionKey = null
-        }
-        publish(reactionKey, reactionLoop)
-    }
-
-    fun touch() {
-        // Waking from a dimmed calm state is decided by the engine; no animation needed here.
-        publish(reactionKey, reactionLoop)
-    }
-
     fun greet() {
-        if (!prefs.hasSeenWelcome) {
-            prefs.hasSeenWelcome = true
-            bubble("你好呀～我是小鲸鱼！", 3_400)
-        } else if (bubble == null) {
-            bubble("我来啦～", 2_400)
-        }
+        if (prefs.hasSeenWelcome) return
+        prefs.hasSeenWelcome = true
+        bubble(str(R.string.bubble_welcome), 3_400)
     }
 
     fun tap(left: Boolean) {
-        lastLeft = left
         val kind = if (left) "tapLeft" else "tapRight"
         val anim = pack?.reaction(kind) ?: pack?.reaction(if (left) "tapRight" else "tapLeft")
         if (anim != null) {
@@ -98,15 +73,15 @@ class PetRuntime(
             if (bubble == null && random.nextFloat() < 0.45f) {
                 bubble(
                     when (random.nextInt(3)) {
-                        0 -> if (left) "左边也摸摸～" else "右边也要～"
-                        1 -> "好舒服～"
-                        else -> "嘿嘿～"
+                        0 -> str(if (left) R.string.bubble_tap_left else R.string.bubble_tap_right)
+                        1 -> str(R.string.bubble_tap_comfy)
+                        else -> str(R.string.bubble_play)
                     },
                     (anim.totalMs + 1_400L).coerceIn(2_000L, 4_200L),
                 )
             }
         } else {
-            bubble("我在这儿呢～", 2_200)
+            bubble(str(R.string.bubble_here), 2_200)
         }
     }
 
@@ -116,9 +91,9 @@ class PetRuntime(
             val loops = anim.loop
             val ms = if (loops) 2 * anim.totalMs else anim.totalMs
             playReaction(kindFor(anim, "tickle"), anim, loops, ms)
-            bubble("咯咯～好痒！", 2_200)
+            bubble(str(R.string.bubble_tickle), 2_200)
         } else {
-            bubble("咯咯～", 2_000)
+            bubble(str(R.string.bubble_giggle), 2_000)
         }
     }
 
@@ -136,14 +111,9 @@ class PetRuntime(
         }
     }
 
-    fun showMenuBubble() {
-        if (bubble == null) bubble("想要什么呀？", 2_800)
-    }
-
     fun reset() {
         clearBubble()
         clearReaction()
-        state = PetPack.IDLE
         publish(null, false)
     }
 
@@ -157,7 +127,6 @@ class PetRuntime(
     }
 
     private fun playReaction(key: String, anim: PetAnimation, loop: Boolean, ms: Long) {
-        reactionSeq++
         reactionKey = key
         reactionLoop = loop
         main.removeCallbacks(reactionOff)
@@ -194,34 +163,22 @@ class PetRuntime(
         val p = pack
         val now = SystemClock.uptimeMillis()
         val visibleBubble = bubble?.takeIf { now < it.showUntil }
-        val active = state in PetPack.BUSY || visibleBubble != null || reaction != null
         emit(
             PetPush(
                 packId = if (p != null) prefs.packId else null,
-                state = state,
+                state = PetPack.IDLE,
                 tier = 0,
                 bubble = visibleBubble?.let {
                     PetBubble(
                         id = "local-${it.shownAt}",
-                        kind = "speech",
                         text = it.text,
-                        title = null,
-                        sessionId = null,
-                        host = null,
+                        kind = "speech",
                         untilMs = it.showUntil,
                     )
                 },
-                sessionId = null,
-                host = null,
-                active = active,
-                size = prefs.sizeKey,
                 quiet = prefs.quiet,
                 reduceMotion = false,
-                canStop = false,
-                hosts = emptyList(),
                 fade = prefs.fade,
-                alertSound = false,
-                alertHaptics = false,
                 reaction = reaction,
                 reactionLoop = loop,
             ),

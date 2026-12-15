@@ -10,13 +10,44 @@ class PetPrefs(context: Context) {
     private val sp: SharedPreferences =
         context.applicationContext.getSharedPreferences("pet_prefs", Context.MODE_PRIVATE)
 
+    init {
+        migrate()
+        if (!sp.contains(K_CUSTOM_DP)) {
+            PetSize.customDp(sizeKey)?.let { customDp = it }
+        }
+    }
+
+    /** Idempotent upgrade of older preference data; never clears user choices. */
+    private fun migrate() {
+        val values = HashMap<String, Any?>()
+        sp.all.forEach { (k, v) -> values[k] = v }
+        val plan = PetMigration.plan(values)
+        if (!plan.changed) return
+        val e = sp.edit()
+        plan.removeKeys.forEach { e.remove(it) }
+        plan.updates.forEach { (k, v) ->
+            when (v) {
+                is String -> e.putString(k, v)
+                is Boolean -> e.putBoolean(k, v)
+                is Long -> e.putLong(k, v)
+                is Float -> e.putFloat(k, v)
+                is Int -> e.putInt(k, v)
+                else -> e.remove(k)
+            }
+        }
+        e.apply()
+    }
+
     var packId: String
-        get() = sp.getString(K_PACK, "deepy-whale") ?: "deepy-whale"
+        get() = sp.getString(K_PACK, PetMigration.DEFAULT_PACK) ?: PetMigration.DEFAULT_PACK
         set(v) { sp.edit().putString(K_PACK, v).apply() }
 
     var sizeKey: String
         get() = sp.getString(K_SIZE, "medium") ?: "medium"
-        set(v) { sp.edit().putString(K_SIZE, v).apply() }
+        set(v) {
+            sp.edit().putString(K_SIZE, v).apply()
+            PetSize.customDp(v)?.let { customDp = it }
+        }
 
     var quiet: Boolean
         get() = sp.getBoolean(K_QUIET, false)
@@ -30,17 +61,26 @@ class PetPrefs(context: Context) {
         get() = sp.getBoolean(K_FADE, true)
         set(v) { sp.edit().putBoolean(K_FADE, v).apply() }
 
-    var alwaysShow: Boolean
-        get() = sp.getBoolean(K_ALWAYS, true)
-        set(v) { sp.edit().putBoolean(K_ALWAYS, v).apply() }
-
     var overlayEnabled: Boolean
         get() = sp.getBoolean(K_OVERLAY, false)
         set(v) { sp.edit().putBoolean(K_OVERLAY, v).apply() }
 
+    /** True while a user enable request is waiting for the system overlay permission. */
+    var pendingEnable: Boolean
+        get() = sp.getBoolean(K_PENDING_ENABLE, false)
+        set(v) { sp.edit().putBoolean(K_PENDING_ENABLE, v).apply() }
+
     var hiddenUntil: Long
         get() = sp.getLong(K_HIDDEN_UNTIL, 0L)
         set(v) { sp.edit().putLong(K_HIDDEN_UNTIL, v).apply() }
+
+    /** Remembered custom body height (dp), restored when switching back to 自定义. */
+    var customDp: Float
+        get() = sp.getFloat(K_CUSTOM_DP, PetSize.DEFAULT_CUSTOM_DP)
+            .takeIf { it.isFinite() }
+            ?.coerceIn(PetSize.CUSTOM_MIN, PetSize.CUSTOM_MAX)
+            ?: PetSize.DEFAULT_CUSTOM_DP
+        set(v) { sp.edit().putFloat(K_CUSTOM_DP, v.coerceIn(PetSize.CUSTOM_MIN, PetSize.CUSTOM_MAX)).apply() }
 
     var hasSeenWelcome: Boolean
         get() = sp.getBoolean(K_WELCOME, false)
@@ -63,15 +103,7 @@ class PetPrefs(context: Context) {
     }
 
     fun hideToday(now: Long = System.currentTimeMillis()) {
-        val cal = Calendar.getInstance().apply {
-            timeInMillis = now
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            add(Calendar.DAY_OF_YEAR, 1)
-        }
-        hiddenUntil = cal.timeInMillis
+        hiddenUntil = nextMidnight(now)
     }
 
     fun unhide() { hiddenUntil = 0L }
@@ -87,12 +119,23 @@ class PetPrefs(context: Context) {
         private const val K_QUIET = "quiet"
         private const val K_FADE = "fade"
         private const val K_AUTO_TUCK = "auto_tuck"
-        private const val K_ALWAYS = "always_show"
         private const val K_OVERLAY = "overlay_enabled"
+        private const val K_PENDING_ENABLE = "pending_overlay_enable"
         private const val K_HIDDEN_UNTIL = "hidden_until"
+        private const val K_CUSTOM_DP = "custom_last_dp"
         private const val K_WELCOME = "seenv_welcome"
         private const val K_SIDE = "dock_side"
         private const val K_Y = "dock_y"
         const val HIDE_HOUR_MS = 60 * 60 * 1000L
+
+        /** Wall-clock time of the next local midnight after [now]. */
+        fun nextMidnight(now: Long): Long = Calendar.getInstance().apply {
+            timeInMillis = now
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            add(Calendar.DAY_OF_YEAR, 1)
+        }.timeInMillis
     }
 }

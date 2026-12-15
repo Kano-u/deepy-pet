@@ -1,15 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="mist_top">#1D222C</color>
-    <color name="mist_bottom">#1B1C23</color>
-    <color name="ink">#E6E9F0</color>
-    <color name="ink_muted">#B6BBC5</color>
-    <color name="ink_faint">#9A9EA9</color>
-    <color name="rule_light">#343841</color>
-    <color name="card_light">#CC232730</color>
-    <color name="primary">#A9C7F4</color>
-    <color name="on_primary">#12233D</color>
-    <color name="primary_container">#33445F</color>
-    <color name="perch_light">#2D323C</color>
-    <color name="danger">#E69089</color>
+    <color name="page_bg">#151A22</color>
+    <color name="surface">#202733</color>
+    <color name="ink">#EDF2FA</color>
+    <color name="ink_muted">#B3BED0</color>
+    <color name="ink_faint">#8A96A8</color>
+    <color name="primary">#98C5FF</color>
+    <color name="on_primary">#0E1B2E</color>
+    <color name="primary_container">#293F5B</color>
+    <color name="divider">#354052</color>
+    <color name="perch">#333D4C</color>
+    <color name="track">#2A3342</color>
+    <color name="thumb_off">#C7D3E2</color>
+    <color name="danger">#FF9DA4</color>
+    <color name="danger_container">#4A2B30</color>
 </resources>

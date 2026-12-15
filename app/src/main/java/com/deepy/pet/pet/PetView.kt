@@ -29,7 +29,7 @@ import kotlin.math.roundToInt
  * when the frame changes.
  *
  * Touch, on the body ([PetFrames.hit]): drag moves the window, one tap plays with the pet, two in a
- * row open the conversation, a long press opens the menu. A touch that starts elsewhere in a grown
+ * row trigger tickle, a long press opens the menu. A touch that starts elsewhere in a grown
  * window does nothing.
  *
  * Tucked half past the edge, the sprite leans on it ([lean]): turned about the middle of its rest
@@ -50,10 +50,10 @@ internal class PetView(context: Context, private val listener: Listener) : Frame
         fun onDrag(dx: Int, dy: Int)
         fun onDragEnd(velocityX: Float)
         fun onDragCancel()
-        /** One tap: play. ([x], [y]) is where, in 0–1 of the companion's viewport when she is shown. */
+        /** One tap: play. The overlay decides left/right from the body's centre line. */
         fun onPoke(leftHalf: Boolean, x: Float, y: Float)
 
-        /** The second tap of a quick pair, or the accessibility click: open the conversation. */
+        /** The second tap of a quick pair, or the accessibility click: tickle. */
         fun onTap(leftHalf: Boolean)
         fun onLongPress(rawX: Float?, rawY: Float?)
         fun onMenuMove(rawX: Float, rawY: Float)
@@ -90,50 +90,18 @@ internal class PetView(context: Context, private val listener: Listener) : Frame
     private var fadeStart = 0L
     private val fadeOut = Paint()
     private val fadeIn = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.ADD) }
-    var companionGeometry: CompanionFloatGeometry? = null
-        private set
-    var companionBounds = FramePx(0, 0, 0, 0)
-        private set
-
-    fun setCompanion(view: View, geometry: CompanionFloatGeometry) {
-        companionGeometry = geometry
-        companionBounds = geometry.whole
-        sprites?.overlayFrames = geometry.frames(companionBounds)
-        anim = null
-        cell = -1
-        frame = sprites?.frames?.rest ?: geometry.whole
-        addView(view, LayoutParams(geometry.width, geometry.height))
-        requestLayout()
-        invalidate()
-    }
-
-    fun setCompanionBounds(box: FramePx) {
-        companionBounds = box
-        sprites?.overlayFrames = companionGeometry?.frames(box)
-        setFrame(FramePx(0, 0, box.width, box.height))
-        // Equal-sized boxes can still move within the fixed viewport.
-        requestLayout()
-    }
-
-    fun clearCompanion() {
-        if (companionGeometry == null) return
-        removeAllViews()
-        companionGeometry = null
-        sprites?.overlayFrames = null
-        setSprites(sprites)
-    }
 
     /** The window's frame now, around the rest frame's origin (see [PetFrames]). */
     var frame = FramePx(0, 0, 0, 0)
         private set
 
     /** The animation on screen (null before the first sheet arrives). */
-    val shown: PetAnimation? get() = if (companionGeometry == null) anim else null
+    val shown: PetAnimation? get() = anim
 
     /** The previous animation still drawn during a crossfade. */
     val fadingFrom: PetAnimation? get() = fromAnim
 
-    /** Degrees the sprite leans, clockwise; 0 upright. Her float leans on the stage instead. */
+    /** Degrees the sprite leans, clockwise; 0 upright. */
     var lean = 0f
         set(value) {
             if (value == field) return
@@ -143,7 +111,7 @@ internal class PetView(context: Context, private val listener: Listener) : Frame
 
     fun setSprites(loaded: PetSprites.Loaded?) {
         sprites = loaded
-        paint.isFilterBitmap = loaded?.pack?.crisp == false
+        paint.isFilterBitmap = loaded?.pack?.filterBitmap == true
         anim = null
         cell = -1
         fromAnim = null
@@ -169,10 +137,9 @@ internal class PetView(context: Context, private val listener: Listener) : Frame
      * returns false). Redraws only when the cell actually changes.
      */
     fun show(animation: PetAnimation, frameIndex: Int): Boolean {
-        if (companionGeometry != null) return false
         val s = sprites ?: return false
         if (s.sheet(animation) == null) return false
-        val c = animation.frames.getOrNull(frameIndex)?.cell ?: return false
+        val c = animation.cellAt(frameIndex) ?: return false
         if (animation === anim && c == cell) return true
         val previous = anim
         if (blends && previous != null && previous !== animation && cell >= 0 && !s.pack.pixelArt) {
@@ -195,25 +162,12 @@ internal class PetView(context: Context, private val listener: Listener) : Frame
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         setMeasuredDimension(frame.width, frame.height)
-        companionGeometry?.let { size ->
-            getChildAt(0)?.measure(
-                MeasureSpec.makeMeasureSpec(size.width, MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(size.height, MeasureSpec.EXACTLY),
-            )
-        }
-    }
-
-    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
-        val size = companionGeometry ?: return
-        val box = companionBounds
-        getChildAt(0)?.layout(-box.left, -box.top, size.width - box.left, size.height - box.top)
     }
 
     // Every gesture, including the initial DOWN, belongs to the existing native listener.
     override fun onInterceptTouchEvent(event: MotionEvent) = true
 
     override fun onDraw(canvas: Canvas) {
-        if (companionGeometry != null) return
         val s = sprites ?: return
         val a = anim ?: return
         if (cell < 0) return
@@ -252,8 +206,7 @@ internal class PetView(context: Context, private val listener: Listener) : Frame
         val r = sheet.perLogical
         val cw = (a.box.w * r).toInt()
         val ch = (a.box.h * r).toInt()
-        val col = cell % a.cols
-        val row = cell / a.cols
+        val (col, row) = a.cellGrid(cell)
         src.set(col * cw, row * ch, (col + 1) * cw, (row + 1) * ch)
         if (src.right > sheet.bitmap.width || src.bottom > sheet.bitmap.height) return
         // Placed on whole physical pixels, from the rest origin whatever the frame (the pet doesn't
@@ -359,17 +312,11 @@ internal class PetView(context: Context, private val listener: Listener) : Frame
                         listener.onDragEnd(velocity())
                     }
                     else -> {
-                        val size = companionGeometry
                         // Left and right halves split at the body's centre line (anchor.x), not the window's.
-                        val left = event.x + frame.left < if (size != null) width / 2f else
+                        val left = event.x + frame.left <
                             (sprites?.let { (it.pack.anchorX - it.window.x) * it.screenScale } ?: (width / 2f))
                         if (taps.second(event.downTime, event.eventTime, event.rawX, event.rawY)) listener.onTap(left)
-                        else if (size == null) listener.onPoke(left, 0.5f, 0.5f)
-                        else listener.onPoke(
-                            left,
-                            (event.x + companionBounds.left) / size.width,
-                            (event.y + companionBounds.top) / size.height,
-                        )
+                        else listener.onPoke(left, 0.5f, 0.5f)
                     }
                 }
                 reset()
@@ -420,20 +367,29 @@ internal class PetView(context: Context, private val listener: Listener) : Frame
     }
 
     override fun onDetachedFromWindow() {
-        if (companionGeometry != null) listener.onShownChanged(false)
         cancelGesture()
         super.onDetachedFromWindow()
     }
 
-    // ---- accessibility: a button that opens the conversation, long-press for the menu ----------
+    // ---- accessibility: a button to play with the pet, long-press for the menu -------------------
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
         super.onInitializeAccessibilityNodeInfo(info)
         info.className = "android.widget.Button"
         info.isClickable = true
         info.isLongClickable = true
-        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_CLICK, "和宠物互动"))
-        info.addAction(AccessibilityNodeInfo.AccessibilityAction(AccessibilityNodeInfo.ACTION_LONG_CLICK, "更多"))
+        info.addAction(
+            AccessibilityNodeInfo.AccessibilityAction(
+                AccessibilityNodeInfo.ACTION_CLICK,
+                context.getString(com.deepy.pet.R.string.a11y_interact),
+            ),
+        )
+        info.addAction(
+            AccessibilityNodeInfo.AccessibilityAction(
+                AccessibilityNodeInfo.ACTION_LONG_CLICK,
+                context.getString(com.deepy.pet.R.string.a11y_more),
+            ),
+        )
     }
 
     override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean = when (action) {

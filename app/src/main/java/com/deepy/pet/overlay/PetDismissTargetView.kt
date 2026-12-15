@@ -2,12 +2,15 @@ package com.deepy.pet.overlay
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.view.View
+import com.deepy.pet.ui.Ui
 
-/** The "drop here to hide for today" target that appears at the bottom while dragging. */
+/** The "drop here to hide until tomorrow" target shown at the bottom while dragging. */
 class PetDismissTargetView(context: Context) : View(context) {
     private val density = resources.displayMetrics.density
+    private val palette = Ui.palette(context)
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -31,13 +34,22 @@ class PetDismissTargetView(context: Context) : View(context) {
         val cx = width / 2f
         val cy = height / 2f
         val r = 22f * density
-        bgPaint.color = if (armed) 0xF23A2630.toInt() else 0xD91E2431.toInt()
-        ringPaint.color = if (armed) 0xFFFF8FA0.toInt() else 0xB3FFFFFF.toInt()
-        crossPaint.color = if (armed) 0xFFFFFFFF.toInt() else 0xCCFFFFFF.toInt()
+        if (armed) {
+            bgPaint.color = palette.danger
+            ringPaint.color = withAlpha(palette.bg, 0.55f)
+            crossPaint.color = palette.bg
+        } else {
+            bgPaint.color = withAlpha(palette.ink, 0.86f)
+            ringPaint.color = withAlpha(palette.surface, 0.70f)
+            crossPaint.color = palette.surface
+        }
         canvas.drawCircle(cx, cy, r, bgPaint)
         canvas.drawCircle(cx, cy, r, ringPaint)
         val d = if (armed) 9f * density else 7.5f * density
         canvas.drawLine(cx - d, cy - d, cx + d, cy + d, crossPaint)
         canvas.drawLine(cx + d, cy - d, cx - d, cy + d, crossPaint)
     }
+
+    private fun withAlpha(color: Int, alpha: Float): Int =
+        Color.argb((Color.alpha(color) * alpha).toInt(), Color.red(color), Color.green(color), Color.blue(color))
 }

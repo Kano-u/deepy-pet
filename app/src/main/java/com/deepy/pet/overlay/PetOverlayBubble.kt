@@ -1,7 +1,6 @@
 package com.deepy.pet.overlay
 
 import android.content.Context
-import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
@@ -13,33 +12,35 @@ import android.text.TextPaint
 import android.util.TypedValue
 import android.view.View
 import com.deepy.pet.pet.Tail
+import com.deepy.pet.ui.Ui
 import kotlin.math.ceil
 
 /**
- * A plain speech bubble: rounded card, a small tail pointing at the pet, one line
- * wrapping to a few if needed. Drawn transparently over the overlay window.
+ * A plain speech bubble: rounded card in the shared surface colour, a small tail pointing at the
+ * pet's body, 14sp text wrapping to a few lines if needed. Drawn transparently over the overlay.
  */
 class PetOverlayBubble(context: Context) : View(context) {
     private val density = resources.displayMetrics.density
-    private val padH = 14f * density
-    private val padV = 10f * density
+    private val palette = Ui.palette(context)
+    private val padH = 12f * density
+    private val padV = 8f * density
     private val radius = 15f * density
-    private val tailW = 15f * density
-    private val tailH = 8f * density
+    private val tailW = 14f * density
+    private val tailH = TAIL_HEIGHT_DP * density
 
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14.5f, resources.displayMetrics)
+        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, resources.displayMetrics)
         typeface = Typeface.create("sans-serif", Typeface.NORMAL)
     }
     private val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.2f * density
+        strokeWidth = 1f * density
     }
     private val tailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val tailStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 1.2f * density
+        strokeWidth = 1f * density
     }
 
     private var layout: StaticLayout? = null
@@ -78,22 +79,16 @@ class PetOverlayBubble(context: Context) : View(context) {
         invalidate()
     }
 
-    private fun colors(): Triple<Int, Int, Int> {
-        val night = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-        return if (night) Triple(0xED1E2431.toInt(), 0xFF3A4356.toInt(), 0xFFF2F5FB.toInt())
-        else Triple(0xF8FFFFFF.toInt(), 0xFFD6DCE8.toInt(), 0xFF1E2431.toInt())
-    }
-
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val l = layout ?: return
-        val (fill, stroke, ink) = colors()
+        val fill = palette.surface
+        val stroke = palette.hairline
         cardPaint.color = fill
         tailPaint.color = fill
         strokePaint.color = stroke
         tailStroke.color = stroke
-        textPaint.color = ink
+        textPaint.color = palette.ink
 
         val (cx, cy) = when (tail) {
             Tail.DOWN -> 0f to 0f
@@ -154,6 +149,6 @@ class PetOverlayBubble(context: Context) : View(context) {
     }
 
     companion object {
-        val TAIL_HEIGHT_DP = 8
+        const val TAIL_HEIGHT_DP = 8
     }
 }

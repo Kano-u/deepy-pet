@@ -13,12 +13,16 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.deepy.pet.MainActivity
+import com.deepy.pet.Motion
+import com.deepy.pet.R
 import com.deepy.pet.data.PetPrefs
 import com.deepy.pet.pet.Decision
 import com.deepy.pet.pet.Dock
@@ -33,6 +37,7 @@ import com.deepy.pet.pet.PetSprites
 import com.deepy.pet.pet.PetView
 import com.deepy.pet.pet.SafeArea
 import com.deepy.pet.pet.Side
+import com.deepy.pet.pet.Tail
 import com.deepy.pet.pet.TuckRules
 import com.deepy.pet.pet.Visibility
 import com.deepy.pet.pet.WindowPos
@@ -82,14 +87,21 @@ class PetOverlayEngine(private val context: Context) {
     private var evaluating = false
     private var reevaluate = false
     private var isForeground = false
-    private var greeted = false
     private var interactive = true
+    private var packFailed = false
 
     private var petView: PetView? = null
     private var petParams: WindowManager.LayoutParams? = null
     private var rest = WindowPos(0, 0)
+    /** Desired dim state from the latest display decision. */
     private var dimmed = false
     private var dimAnim: ValueAnimator? = null
+    /** The window waiting for its first valid frame before the entrance plays. */
+    private var entranceView: PetView? = null
+    private var entrancePending = false
+    private var entranceAnim: ValueAnimator? = null
+    private var hostFailed = false
+    private var lastCanDraw = false
 
     private var lastActivityAt = 0L
     private var tucked = false
@@ -122,10 +134,12 @@ class PetOverlayEngine(private val context: Context) {
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var bubbleAttached = false
     private var bubbleText: String? = null
+    private var bubbleAnim: ValueAnimator? = null
 
     private var menuView: PetMenuView? = null
     private var menuParams: WindowManager.LayoutParams? = null
     private var menuWait: Runnable? = null
+    private var dragHintShown = false
 
     private val listener = object : PetView.Listener {
         override fun onPressStart() = pressStart()
@@ -175,20 +189,23 @@ class PetOverlayEngine(private val context: Context) {
         evaluate()
     }
 
-    fun refresh() {
+    fun refresh(reloadPack: Boolean = false) {
         if (!started) {
             start()
             return
         }
+        hostFailed = false
         dock = Dock(if (prefs.side == "left") Side.LEFT else Side.RIGHT, prefs.yFraction.coerceIn(0f, 1f))
         val id = prefs.packId
         val key = "$id|${prefs.sizeKey}|$density"
-        if (key != loadedKey) {
+        if (reloadPack || key != loadedKey) {
+            if (reloadPack) loadedKey = null
             runtime?.reloadPack()
-            reloadPack()
+            reloadPack(force = reloadPack)
         } else {
             runtime?.refreshPrefs()
         }
+        if (prefs.quiet) removeBubbleView()
         applyAutoTuckChange()
         evaluate()
     }
@@ -281,15 +298,16 @@ class PetOverlayEngine(private val context: Context) {
 
     // ---- pack loading ----------------------------------------------------------------------------
 
-    private fun reloadPack() {
+    private fun reloadPack(force: Boolean = false) {
         val id = prefs.packId
         val sizeKey = prefs.sizeKey
         val key = "$id|$sizeKey|$density"
-        if (key == loadedKey) return
+        if (!force && key == loadedKey) return
         loadedKey = key
         machine.hasPet = false
         val gen = ++packGeneration
         if (id == "none") {
+            packFailed = false
             swapLoaded(id, sizeKey, null, gen)
             return
         }
@@ -302,12 +320,18 @@ class PetOverlayEngine(private val context: Context) {
                     result?.release()
                     return@post
                 }
-                swapLoaded(id, sizeKey, result, gen)
+                swapLoaded(id, sizeKey, result, gen, failed = result == null && id != "none")
             }
         }
     }
 
-    private fun swapLoaded(id: String, sizeKey: String, next: PetSprites.Loaded?, gen: Int) {
+    private fun swapLoaded(
+        id: String,
+        sizeKey: String,
+        next: PetSprites.Loaded?,
+        gen: Int,
+        failed: Boolean = false,
+    ) {
         if (gen != packGeneration) {
             next?.release()
             return
@@ -315,6 +339,7 @@ class PetOverlayEngine(private val context: Context) {
         detachVisuals()
         loaded?.release()
         loaded = next
+        packFailed = failed
         next?.pack?.reaction("drag")?.let { next.request(it) {} }
         player = PetPlayer()
         lastStateKey = null
@@ -338,11 +363,13 @@ class PetOverlayEngine(private val context: Context) {
     }
 
     private fun syncMachineClock(now: Long) {
+        val canDraw = Settings.canDrawOverlays(context)
+        if (canDraw != lastCanDraw) {
+            lastCanDraw = canDraw
+            hostFailed = false
+        }
         machine.enabled = prefs.overlayEnabled
-        machine.alwaysShow = prefs.alwaysShow
-        machine.canHost = Settings.canDrawOverlays(context)
-        machine.phoneTask = false
-        machine.dshService = true
+        machine.canHost = canDraw && !hostFailed
         machine.holding = dragging || menuView != null
         val wallRemaining = prefs.hiddenUntil - System.currentTimeMillis()
         machine.snoozedUntil = if (wallRemaining > 0) now + wallRemaining else 0L
@@ -366,6 +393,7 @@ class PetOverlayEngine(private val context: Context) {
                 Visibility.HIDDEN, Visibility.PAUSED -> detachVisuals()
                 Visibility.SHOWN -> show(decision, now)
             }
+            PetOverlayService.updateNotification(context, packFailed)
             scheduleNext(decision, now)
         } finally {
             evaluating = false
@@ -378,13 +406,10 @@ class PetOverlayEngine(private val context: Context) {
 
     private fun show(decision: Decision, now: Long) {
         if (petView == null) attachPet(now)
+        if (petView == null) return
         syncPlayer(now)
         setDimmed(decision.dimmed)
         syncBubble(decision.bubble?.line)
-        if (!greeted) {
-            greeted = true
-            if (!prefs.hasSeenWelcome) runtime?.greet()
-        }
         updateTuck(now, decision)
         frameTick()
     }
@@ -406,6 +431,12 @@ class PetOverlayEngine(private val context: Context) {
     }
 
     // ---- player ----------------------------------------------------------------------------------
+
+    private val easing get() = Motion.EASE
+
+    /** Motion follows both the pack's reduce-motion flag and the system animator scale. */
+    private fun animationsOn(): Boolean =
+        machine.last?.reduceMotion != true && ValueAnimator.areAnimatorsEnabled()
 
     private fun syncPlayer(now: Long) {
         val l = loaded ?: return
@@ -430,6 +461,8 @@ class PetOverlayEngine(private val context: Context) {
                 player.react(anim, p.reactionLoop, now)
             }
         }
+        player.still = !animationsOn()
+        petView?.blends = animationsOn()
     }
 
     private fun frameTick() {
@@ -445,6 +478,7 @@ class PetOverlayEngine(private val context: Context) {
             }
             return
         }
+        if (entrancePending && entranceView === v) onFirstFrameReady(v)
         fitFrame()
         val wait = f.nextInMs
         if (wait != null) {
@@ -484,9 +518,10 @@ class PetOverlayEngine(private val context: Context) {
         val l = loaded ?: return
         val v = PetView(context, listener)
         v.setSprites(l)
-        v.blends = true
-        v.alpha = 1f
+        v.blends = animationsOn()
         dimmed = false
+        cancelDimAnim()
+        prepareEntrance(v)
         val p = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -507,9 +542,22 @@ class PetOverlayEngine(private val context: Context) {
         p.x = rest.x + v.frame.left
         p.y = rest.y + v.frame.top
         ensureDismissTarget()
-        wm.addView(v, p)
+        val added = runCatching { wm.addView(v, p) }.isSuccess
+        if (!added) {
+            // A failed overlay add must not leave a hidden target window or spin forever.
+            hostFailed = true
+            disposeDismissTarget()
+            entranceView = null
+            entrancePending = false
+            cancelEntranceAnim()
+            Toast.makeText(context, R.string.overlay_add_failed, Toast.LENGTH_SHORT).show()
+            reevaluate = true
+            return
+        }
         petView = v
         petParams = p
+        entranceView = v
+        entrancePending = true
         tucked = false
         peeking = false
         dragging = false
@@ -531,13 +579,17 @@ class PetOverlayEngine(private val context: Context) {
             removeFrameRun()
             cancelMove()
             cancelPeek()
-            dismissMenu(false)
+            dismissMenu(false, animated = false)
             removeDismissTarget()
             disposeDismissTarget()
             removeBubbleView()
             val v = petView
             petView = null
             petParams = null
+            entranceView = null
+            entrancePending = false
+            cancelEntranceAnim()
+            cancelDimAnim()
             v?.let {
                 it.animate().cancel()
                 runCatching { wm.removeView(it) }
@@ -545,28 +597,138 @@ class PetOverlayEngine(private val context: Context) {
             tucked = false
             peeking = false
             dimmed = false
-            dimAnim?.cancel()
-            dimAnim = null
             if (wasDragging) runtime?.dragEnd()
         } finally {
             detaching = false
         }
     }
 
-    // ---- dim -------------------------------------------------------------------------------------
+    // ---- motion: entrance and dim share one alpha owner -----------------------------------------
+
+    private fun prepareEntrance(view: PetView) {
+        view.pivotX = view.pixelWidth / 2f
+        view.pivotY = view.pixelHeight.toFloat()
+        if (!animationsOn()) {
+            view.alpha = 1f
+            view.scaleX = 1f
+            view.scaleY = 1f
+            return
+        }
+        view.alpha = 0f
+        view.scaleX = Motion.ENTER_SCALE
+        view.scaleY = Motion.ENTER_SCALE
+    }
+
+    /** The first decoded frame is on the view: start the entrance once per window. */
+    private fun onFirstFrameReady(view: PetView) {
+        if (entranceView !== view || !entrancePending) return
+        entrancePending = false
+        if (!animationsOn()) {
+            finishEntranceInstant(view)
+            applyDimTarget(view, animated = false)
+            return
+        }
+        cancelEntranceAnim()
+        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = Motion.ENTER_MS
+            interpolator = easing
+            addUpdateListener { a ->
+                if (petView !== view || entranceAnim !== a) return@addUpdateListener
+                val f = a.animatedValue as Float
+                view.alpha = f
+                val s = Motion.ENTER_SCALE + (1f - Motion.ENTER_SCALE) * f
+                view.scaleX = s
+                view.scaleY = s
+            }
+            addListener(object : Animator.AnimatorListener {
+                override fun onAnimationStart(animation: Animator) {}
+                override fun onAnimationCancel(animation: Animator) {}
+                override fun onAnimationRepeat(animation: Animator) {}
+                override fun onAnimationEnd(animation: Animator) {
+                    if (entranceAnim !== animation || entranceView !== view) return
+                    entranceAnim = null
+                    entranceView = null
+                    view.scaleX = 1f
+                    view.scaleY = 1f
+                    view.alpha = 1f
+                    applyDimTarget(view, animated = true)
+                    maybeGreet()
+                }
+            })
+        }
+        entranceAnim = anim
+        anim.start()
+    }
+
+    /** Ends an in-flight entrance at full size and opacity; used by touch and cleanup. */
+    private fun finishEntranceInstant(view: PetView? = petView) {
+        val current = view ?: return
+        cancelEntranceAnim()
+        if (entranceView === current) entranceView = null
+        entrancePending = false
+        current.scaleX = 1f
+        current.scaleY = 1f
+        current.alpha = 1f
+        maybeGreet()
+    }
+
+    private fun cancelEntranceAnim() {
+        val a = entranceAnim
+        entranceAnim = null
+        a?.cancel()
+    }
+
+    private fun maybeGreet() {
+        if (!started || petView == null || prefs.hasSeenWelcome) return
+        runtime?.greet()
+    }
+
+    private fun cancelDimAnim() {
+        val a = dimAnim
+        dimAnim = null
+        a?.cancel()
+    }
 
     private fun setDimmed(dim: Boolean) {
-        if (dim) dismissMenu(false)
-        val v = petView ?: return
+        if (dim) dismissMenu(recheck = false, animated = true)
+        val v = petView ?: run {
+            dimmed = dim
+            return
+        }
         if (dim == dimmed) return
         dimmed = dim
-        dimAnim?.cancel()
-        dimAnim = ValueAnimator.ofFloat(v.alpha, if (dim) OverlayMachine.DIM_ALPHA else 1f).apply {
-            duration = 320L
-            interpolator = DecelerateInterpolator()
-            addUpdateListener { a -> v.alpha = a.animatedValue as Float }
-            start()
+        if (entranceView === v) return // entrance owns alpha; it applies the latest decision when done
+        applyDimTarget(v, animated = true)
+    }
+
+    /** Applies the current [dimmed] state to [v]; the current alpha is always the start point. */
+    private fun applyDimTarget(v: PetView, animated: Boolean) {
+        if (petView !== v) return
+        cancelDimAnim()
+        val target = if (dimmed) OverlayMachine.DIM_ALPHA else 1f
+        if (!animated || !animationsOn()) {
+            v.alpha = target
+            return
         }
+        val from = v.alpha
+        if (from == target) return
+        val a = ValueAnimator.ofFloat(from, target).apply {
+            duration = if (dimmed) Motion.DIM_MS else Motion.UNDIM_MS
+            interpolator = easing
+            addUpdateListener { anim ->
+                if (dimAnim === anim && petView === v) v.alpha = anim.animatedValue as Float
+            }
+            addListener(object : Animator.AnimatorListener {
+                override fun onAnimationStart(animation: Animator) {}
+                override fun onAnimationCancel(animation: Animator) {}
+                override fun onAnimationRepeat(animation: Animator) {}
+                override fun onAnimationEnd(animation: Animator) {
+                    if (dimAnim === animation) dimAnim = null
+                }
+            })
+        }
+        dimAnim = a
+        a.start()
     }
 
     // ---- tuck / peek / movement ------------------------------------------------------------------
@@ -614,7 +776,7 @@ class PetOverlayEngine(private val context: Context) {
             return
         }
         val calm = machine.last?.calm == true
-        val busy = decision.bubble != null || machine.last?.active == true
+        val busy = decision.bubble != null || machine.last?.reaction != null
         if (tucked) {
             if (pressed || dragging) return
             if (menuView != null || busy || !calm) {
@@ -633,6 +795,7 @@ class PetOverlayEngine(private val context: Context) {
 
     private fun schedulePeek() {
         if (!prefs.autoTuck || !tucked || pressed || dragging || menuView != null) return
+        if (!animationsOn()) return
         if (peekWait != null || peekBack != null || peeking) return
         val delay = 7_000L + random.nextLong(9_000L)
         val r = Runnable { startPeek() }
@@ -644,6 +807,7 @@ class PetOverlayEngine(private val context: Context) {
         peekWait = null
         val v = petView ?: return
         if (!prefs.autoTuck || !tucked || dragging || pressed || menuView != null) return
+        if (!animationsOn()) return
         if (machine.last?.state == "sleeping") {
             schedulePeek()
             return
@@ -707,6 +871,12 @@ class PetOverlayEngine(private val context: Context) {
             onEnd?.invoke()
             return
         }
+        if (!animationsOn()) {
+            rest = target
+            applyRest()
+            onEnd?.invoke()
+            return
+        }
         val from = WindowPos(rest.x, rest.y)
         moveAnim = ValueAnimator.ofFloat(0f, 1f).apply {
             this.duration = duration
@@ -750,10 +920,13 @@ class PetOverlayEngine(private val context: Context) {
 
     private fun syncBubble(text: String?) {
         if (text == null) {
-            removeBubbleView()
+            if (bubbleView == null) return
+            if (!animationsOn() || prefs.quiet || dragging) removeBubbleView() else fadeOutBubble()
             return
         }
-        if (bubbleView == null) {
+        val existing = bubbleView
+        if (existing == null) {
+            cancelBubbleAnim()
             val v = PetOverlayBubble(context)
             val p = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -773,13 +946,29 @@ class PetOverlayEngine(private val context: Context) {
             if (!positionBubble(text)) {
                 bubbleView = null
                 bubbleParams = null
+                bubbleText = null
                 return
             }
-            v.alpha = 0f
-            v.animate().alpha(1f).setDuration(160L).start()
-        } else if (bubbleText != text) {
+            if (!bubbleAttached) {
+                bubbleView = null
+                bubbleParams = null
+                bubbleText = null
+                return
+            }
+            if (animationsOn()) animateBubbleIn(v) else {
+                v.alpha = 1f
+                v.scaleX = 1f
+                v.scaleY = 1f
+            }
+        } else if (bubbleText != text || bubbleAnim != null) {
+            // A newer message replaces the shown one and cancels any pending fade-out.
+            val changed = bubbleText != text
             bubbleText = text
-            positionBubble(text)
+            cancelBubbleAnim()
+            existing.alpha = 1f
+            existing.scaleX = 1f
+            existing.scaleY = 1f
+            if (changed) positionBubble(text)
         }
     }
 
@@ -801,6 +990,13 @@ class PetOverlayEngine(private val context: Context) {
             body, art, dock.side, bw, bh, tailH, area, gap, margin, (16f * density).toInt(),
         )
         v.bind(place.tail, place.tailAt, bw, bh)
+        // Scale-and-fade originates where the tail meets the pet's side of the bubble.
+        when (place.tail) {
+            Tail.DOWN -> { v.pivotX = place.tailAt.toFloat(); v.pivotY = place.h.toFloat() }
+            Tail.UP -> { v.pivotX = place.tailAt.toFloat(); v.pivotY = 0f }
+            Tail.RIGHT -> { v.pivotX = place.w.toFloat(); v.pivotY = place.tailAt.toFloat() }
+            Tail.LEFT -> { v.pivotX = 0f; v.pivotY = place.tailAt.toFloat() }
+        }
         p.x = place.pos.x
         p.y = place.pos.y
         p.width = place.w
@@ -813,7 +1009,71 @@ class PetOverlayEngine(private val context: Context) {
         return true
     }
 
-    private fun removeBubbleView() {
+    private fun animateBubbleIn(v: PetOverlayBubble) {
+        cancelBubbleAnim()
+        v.alpha = 0f
+        v.scaleX = Motion.BUBBLE_START_SCALE
+        v.scaleY = Motion.BUBBLE_START_SCALE
+        val a = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = Motion.BUBBLE_IN_MS
+            interpolator = easing
+            addUpdateListener { anim ->
+                if (bubbleAnim !== anim || bubbleView !== v) return@addUpdateListener
+                val f = anim.animatedValue as Float
+                v.alpha = f
+                val s = Motion.BUBBLE_START_SCALE + (1f - Motion.BUBBLE_START_SCALE) * f
+                v.scaleX = s
+                v.scaleY = s
+            }
+            addListener(object : Animator.AnimatorListener {
+                override fun onAnimationStart(animation: Animator) {}
+                override fun onAnimationCancel(animation: Animator) {}
+                override fun onAnimationRepeat(animation: Animator) {}
+                override fun onAnimationEnd(animation: Animator) {
+                    if (bubbleAnim === animation) bubbleAnim = null
+                }
+            })
+        }
+        bubbleAnim = a
+        a.start()
+    }
+
+    private fun fadeOutBubble() {
+        val v = bubbleView ?: return
+        cancelBubbleAnim()
+        if (!animationsOn()) {
+            removeBubbleView()
+            return
+        }
+        val from = v.alpha
+        val a = ValueAnimator.ofFloat(from, 0f).apply {
+            duration = Motion.BUBBLE_OUT_MS
+            interpolator = easing
+            addUpdateListener { anim ->
+                if (bubbleAnim === anim && bubbleView === v) v.alpha = anim.animatedValue as Float
+            }
+            addListener(object : Animator.AnimatorListener {
+                override fun onAnimationStart(animation: Animator) {}
+                override fun onAnimationCancel(animation: Animator) {}
+                override fun onAnimationRepeat(animation: Animator) {}
+                override fun onAnimationEnd(animation: Animator) {
+                    if (bubbleAnim !== animation || bubbleView !== v) return
+                    bubbleAnim = null
+                    detachBubbleView()
+                }
+            })
+        }
+        bubbleAnim = a
+        a.start()
+    }
+
+    private fun cancelBubbleAnim() {
+        val a = bubbleAnim
+        bubbleAnim = null
+        a?.cancel()
+    }
+
+    private fun detachBubbleView() {
         val v = bubbleView
         if (v != null) {
             v.animate().cancel()
@@ -825,6 +1085,11 @@ class PetOverlayEngine(private val context: Context) {
         bubbleText = null
     }
 
+    private fun removeBubbleView() {
+        cancelBubbleAnim()
+        detachBubbleView()
+    }
+
     // ---- menu ------------------------------------------------------------------------------------
 
     private fun openMenu() {
@@ -833,16 +1098,22 @@ class PetOverlayEngine(private val context: Context) {
         lastActivityAt = now
         untuck(snap = true)
         runtime?.dismissBubble()
-        dismissMenu(false)
+        removeBubbleView()
+        dismissMenu(false, animated = false)
         val rows = listOf(
-            PetMenuView.MenuRow("换宠物", "switch"),
-            PetMenuView.MenuRow("藏起来 1 小时", "hide"),
-            PetMenuView.MenuRow("宠物设置", "settings"),
+            PetMenuView.MenuRow(context.getString(R.string.menu_change_pet), "switch", R.drawable.ic_menu_switch),
+            PetMenuView.MenuRow(context.getString(R.string.menu_hide_hour), "hide", R.drawable.ic_menu_hide),
+            PetMenuView.MenuRow(context.getString(R.string.menu_settings), "settings", R.drawable.ic_menu_settings),
         )
-        val view = PetMenuView(context, rows) { index ->
-            val key = rows.getOrNull(index)?.key
-            if (key != null) onMenuChoice(key)
-        }
+        val view = PetMenuView(
+            context,
+            rows,
+            { index ->
+                val key = rows.getOrNull(index)?.key
+                if (key != null) onMenuChoice(key)
+            },
+            onOutside = { if (started) dismissMenu(animated = true) },
+        )
         view.measure(
             android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED),
             android.view.View.MeasureSpec.makeMeasureSpec(0, android.view.View.MeasureSpec.UNSPECIFIED),
@@ -853,22 +1124,48 @@ class PetOverlayEngine(private val context: Context) {
             overlayType(),
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT,
         ).apply { gravity = Gravity.TOP or Gravity.START; setCanPlayMoveAnimation(false) }
-        positionMenu(view, p)
+        val above = positionMenu(view, p)
+        val mw = view.measuredWidth.coerceAtLeast((PetMenuView.WIDTH_DP * density).toInt())
+        val mh = view.measuredHeight
+        val body = loaded?.let { it.frames.rest.at(rest) }
+        val petX = (body?.centerX ?: return) - p.x
+        view.pivotX = petX.toFloat().coerceIn(0f, mw.toFloat())
+        view.pivotY = if (above) mh.toFloat() else 0f
+        if (animationsOn()) {
+            view.alpha = 0f
+            view.scaleX = Motion.MENU_START_SCALE
+            view.scaleY = Motion.MENU_START_SCALE
+        } else {
+            view.alpha = 1f
+            view.scaleX = 1f
+            view.scaleY = 1f
+        }
         if (runCatching { wm.addView(view, p) }.isFailure) return
         menuView = view
         menuParams = p
-        val wait = Runnable { dismissMenu() }
+        if (animationsOn()) {
+            view.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(Motion.MENU_IN_MS)
+                .setInterpolator(easing)
+                .start()
+        }
+        val wait = Runnable { dismissMenu(animated = true) }
         menuWait = wait
         main.postDelayed(wait, MENU_MS)
         evaluate()
     }
 
-    private fun positionMenu(view: PetMenuView, p: WindowManager.LayoutParams) {
-        val l = loaded ?: return
+    /** Places the menu above the pet when possible, else below; returns whether it is above. */
+    private fun positionMenu(view: PetMenuView, p: WindowManager.LayoutParams): Boolean {
+        val l = loaded ?: return false
         val area = safeArea()
         val margin = marginPx() + (4f * density).toInt()
         val gap = (6f * density).toInt()
@@ -879,26 +1176,41 @@ class PetOverlayEngine(private val context: Context) {
         val maxX = (area.screenW - area.right - margin - mw).coerceAtLeast(area.left + margin)
         val x = (body.centerX - mw / 2).coerceIn(area.left + margin, maxX)
         var y = art.top - gap - mh
-        if (y < area.top + margin) y = art.bottom + gap
+        val above = y >= area.top + margin
+        if (!above) y = art.bottom + gap
         val maxY = (area.screenH - area.bottom - margin - mh).coerceAtLeast(area.top + margin)
         p.x = x
         p.y = y.coerceIn(area.top + margin, maxY)
+        return above
     }
 
-    private fun dismissMenu(recheck: Boolean = true) {
+    private fun dismissMenu(recheck: Boolean = true, animated: Boolean = false) {
         menuWait?.let { main.removeCallbacks(it) }
         menuWait = null
-        menuView?.let { runCatching { wm.removeView(it) } }
+        val v = menuView
         menuView = null
         menuParams = null
+        if (v != null) {
+            v.animate().cancel()
+            if (started && animated && animationsOn()) {
+                v.animate()
+                    .alpha(0f)
+                    .setDuration(Motion.MENU_OUT_MS)
+                    .setInterpolator(easing)
+                    .withEndAction { runCatching { wm.removeView(v) } }
+                    .start()
+            } else {
+                runCatching { wm.removeView(v) }
+            }
+        }
         if (recheck && started) evaluate()
     }
 
     private fun onMenuChoice(key: String) {
-        dismissMenu(false)
+        dismissMenu(false, animated = true)
         when (key) {
-            "switch" -> openSettings()
-            "settings" -> openSettings()
+            "switch" -> openSettings("picker")
+            "settings" -> openSettings("top")
             "hide" -> {
                 prefs.hideFor(PetPrefs.HIDE_HOUR_MS)
                 val now = SystemClock.uptimeMillis()
@@ -911,10 +1223,10 @@ class PetOverlayEngine(private val context: Context) {
         }
     }
 
-    private fun openSettings() {
+    private fun openSettings(scrollTo: String) {
         val intent = Intent(context, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            putExtra(MainActivity.EXTRA_SCROLL_TO, "picker")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            putExtra(MainActivity.EXTRA_SCROLL_TO, scrollTo)
         }
         runCatching { context.startActivity(intent) }
     }
@@ -925,7 +1237,9 @@ class PetOverlayEngine(private val context: Context) {
         val now = SystemClock.uptimeMillis()
         machine.onTouch(now)
         lastActivityAt = now
-        dismissMenu(false)
+        if (entrancePending || entranceView === petView) finishEntranceInstant(petView)
+        if (dimmed) setDimmed(false)
+        dismissMenu(animated = true)
     }
 
     private fun poke(leftHalf: Boolean) {
@@ -965,9 +1279,15 @@ class PetOverlayEngine(private val context: Context) {
     private fun pressStart() {
         if (detaching) return
         pressed = true
+        val now = SystemClock.uptimeMillis()
+        machine.onTouch(now)
+        lastActivityAt = now
+        // A press during entrance ends it at normal size/opacity immediately; a dimmed pet
+        // starts brightening right away instead of waiting for the tap verdict.
+        if (entrancePending || entranceView === petView) finishEntranceInstant(petView)
+        if (dimmed) setDimmed(false)
         cancelPeek()
         cancelMove()
-        lastActivityAt = SystemClock.uptimeMillis()
     }
 
     private fun pressEnd() {
@@ -989,12 +1309,16 @@ class PetOverlayEngine(private val context: Context) {
         tucked = false
         peeking = false
         petView?.lean = 0f
-        dismissMenu(false)
+        dismissMenu(false, animated = false)
+        if (entrancePending || entranceView === petView) finishEntranceInstant(petView)
         dragging = true
         dragArea = area
         dragRestStart = rest
         dragDx = 0
         dragDy = 0
+        dragHintShown = false
+        dropAim.begin()
+        removeBubbleView()
         if (v != null) {
             val at = PetFrames.windowAt(rest, v.frame)
             dragAllowLeft = maxOf(0, area.left - at.x)
@@ -1004,7 +1328,6 @@ class PetOverlayEngine(private val context: Context) {
             dragAllowRight = 0
         }
         dropRest = rest
-        dropAim.begin()
         setDimmed(false)
         showDismissTarget()
         runtime?.dismissBubble()
@@ -1036,8 +1359,37 @@ class PetOverlayEngine(private val context: Context) {
         dropRest = EdgeSnap.clampDrag(requested.x, requested.y, v.pixelWidth, v.pixelHeight, area)
         val radius = (TARGET_DP * density).toInt()
         val valid = dismissTarget != null
+        val wasArmed = dropAim.armed
         dropAim.update(valid, valid && EdgeSnap.overDismiss(dropRest, v.pixelWidth, v.pixelHeight, targetCenter, radius))
-        dismissTarget?.armed = dropAim.armed
+        val armed = dropAim.armed
+        dismissTarget?.armed = armed
+        if (armed != wasArmed) {
+            animateTargetScale(armed)
+            if (armed) {
+                dismissTarget?.let { runCatching { it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK) } }
+                if (!dragHintShown) {
+                    dragHintShown = true
+                    Toast.makeText(context, R.string.hide_to_tomorrow_hint, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun animateTargetScale(armed: Boolean) {
+        val view = dismissTarget ?: return
+        view.animate().cancel()
+        val target = if (armed) Motion.TARGET_HIT_SCALE else 1f
+        if (!animationsOn()) {
+            view.scaleX = target
+            view.scaleY = target
+            return
+        }
+        view.animate()
+            .scaleX(target)
+            .scaleY(target)
+            .setDuration(Motion.TARGET_HIT_MS)
+            .setInterpolator(easing)
+            .start()
     }
 
     private fun endDrag(velocityX: Float) {
@@ -1159,15 +1511,32 @@ class PetOverlayEngine(private val context: Context) {
         view.animate().cancel()
         view.armed = false
         view.visibility = View.VISIBLE
-        view.alpha = 0f
-        view.animate().alpha(1f).setDuration(150L).start()
+        if (animationsOn()) {
+            view.alpha = 0f
+            view.scaleX = Motion.TARGET_START_SCALE
+            view.scaleY = Motion.TARGET_START_SCALE
+            view.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(Motion.TARGET_IN_MS)
+                .setInterpolator(easing)
+                .start()
+        } else {
+            view.alpha = 1f
+            view.scaleX = 1f
+            view.scaleY = 1f
+        }
     }
 
     private fun removeDismissTarget() {
         dismissTarget?.let {
             it.animate().cancel()
+            it.armed = false
             it.visibility = View.GONE
             it.alpha = 0f
+            it.scaleX = 1f
+            it.scaleY = 1f
         }
 
     }

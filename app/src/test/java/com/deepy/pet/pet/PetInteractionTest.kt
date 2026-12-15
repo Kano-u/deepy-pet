@@ -2,10 +2,10 @@ package com.deepy.pet.pet
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.random.Random
 
 class PetInteractionTest {
     private val area = SafeArea(screenW = 1000, screenH = 2000, left = 40, top = 80, right = 60, bottom = 100)
@@ -112,48 +112,233 @@ class PetInteractionTest {
         assertFalse(aim.hidesOnRelease(false, true))
     }
 
-    @Test fun displayPolicyHonoursPrefsAndNeverForcesHiddenPet() {
-        val machine = OverlayMachine()
-        machine.enabled = true
-        machine.alwaysShow = true
-        machine.canHost = true
-        machine.hasPet = true
-        machine.interactive = true
-        machine.onForeground(false, 1_000L)
-        fun push(fade: Boolean = true, quiet: Boolean = false, bubble: PetBubble? = null) = PetPush(
-            packId = "deepy-whale", state = PetPack.IDLE, tier = 0, bubble = bubble,
-            sessionId = null, host = null, active = false, size = "medium", quiet = quiet, fade = fade,
-        )
+    private fun push(
+        fade: Boolean = true,
+        quiet: Boolean = false,
+        bubble: PetBubble? = null,
+        reaction: String? = null,
+    ) = PetPush(
+        packId = "deepy-whale",
+        state = PetPack.IDLE,
+        tier = 0,
+        bubble = bubble,
+        quiet = quiet,
+        fade = fade,
+        reaction = reaction,
+    )
 
-        machine.onPush(push(fade = true), 1_000L)
+    private fun shownMachine(now: Long = 1_000L, fade: Boolean = true): OverlayMachine =
+        OverlayMachine().apply {
+            enabled = true
+            canHost = true
+            hasPet = true
+            interactive = true
+            onForeground(false, now)
+            onPush(push(fade = fade), now)
+        }
+
+    @Test fun standalonePetShowsWithoutTasksOrBubbles() {
+        val machine = shownMachine()
+        val decision = machine.decide(1_000L)
+        assertEquals(Visibility.SHOWN, decision.visibility)
+        assertNull(decision.bubble)
+        assertFalse(decision.dimmed)
+    }
+
+    @Test fun idleOverFiveMinutesStaysShown() {
+        val machine = shownMachine()
         machine.onTouch(1_000L)
-        machine.decide(1_000L)
-        assertFalse(machine.decide(10_999L).dimmed)
-        assertEquals(11_000L, machine.decide(10_999L).wakeAt)
-        assertTrue(machine.decide(11_000L).dimmed)
+        assertEquals(Visibility.SHOWN, machine.decide(301_000L).visibility)
+        assertEquals(Visibility.SHOWN, machine.decide(601_000L).visibility)
+    }
 
-        machine.onPush(push(fade = false), 20_000L)
-        assertFalse(machine.decide(40_000L).dimmed)
+    @Test fun settingsForegroundHidesAndLeavingShowsAgain() {
+        val machine = shownMachine()
+        machine.onForeground(true, 2_000L)
+        assertEquals(Visibility.HIDDEN, machine.decide(2_000L).visibility)
+        machine.onForeground(false, 3_000L)
+        assertEquals(Visibility.SHOWN, machine.decide(3_000L).visibility)
+    }
 
-        val bubble = PetBubble(id = "b1", kind = "done", text = "做完了", title = null, sessionId = null, host = null, untilMs = 30_000L)
-        machine.onPush(push(quiet = true, bubble = bubble), 20_000L)
-        assertNull(machine.decide(20_000L).bubble)
-
-        machine.onPush(push(), 20_000L)
-        machine.snoozedUntil = 50_000L
-        assertEquals(Visibility.HIDDEN, machine.decide(20_000L).visibility)
-
-        machine.snoozedUntil = 0L
-        machine.onForeground(true, 20_000L)
-        assertEquals(Visibility.HIDDEN, machine.decide(20_000L).visibility)
-
-        machine.onForeground(false, 20_000L)
+    @Test fun lockPausesAndUnlockResumes() {
+        val machine = shownMachine()
         machine.interactive = false
-        assertEquals(Visibility.PAUSED, machine.decide(20_000L).visibility)
-
+        assertEquals(Visibility.PAUSED, machine.decide(2_000L).visibility)
         machine.interactive = true
-        val shown = machine.decide(20_000L)
-        assertEquals(Visibility.SHOWN, shown.visibility)
-        assertNotNull(shown)
+        assertEquals(Visibility.SHOWN, machine.decide(2_000L).visibility)
+    }
+
+    @Test fun snoozeHidesUntilDeadlineThenShows() {
+        val machine = shownMachine()
+        machine.snoozedUntil = 50_000L
+        val before = machine.decide(20_000L)
+        assertEquals(Visibility.HIDDEN, before.visibility)
+        assertEquals(50_000L, before.wakeAt)
+        assertEquals(Visibility.HIDDEN, machine.decide(49_999L).visibility)
+        assertEquals(Visibility.SHOWN, machine.decide(50_000L).visibility)
+    }
+
+    @Test fun quietSuppressesBubble() {
+        val machine = shownMachine()
+        val bubble = PetBubble(id = "b1", text = "你好", kind = "speech", untilMs = 5_000L)
+        machine.onPush(push(quiet = true, bubble = bubble), 1_000L)
+        assertNull(machine.decide(2_000L).bubble)
+    }
+
+    @Test fun dimHappensExactlyTenSecondsAfterIdle() {
+        val machine = shownMachine()
+        machine.onTouch(1_000L)
+        val first = machine.decide(1_000L)
+        assertFalse(first.dimmed)
+        assertEquals(11_000L, first.wakeAt)
+        val justBefore = machine.decide(10_999L)
+        assertFalse(justBefore.dimmed)
+        assertEquals(11_000L, justBefore.wakeAt)
+        assertTrue(machine.decide(11_000L).dimmed)
+    }
+
+    @Test fun fadeOffKeepsFullOpacityAndBubblePreventsDim() {
+        val off = shownMachine(fade = false)
+        off.onTouch(1_000L)
+        val d = off.decide(60_000L)
+        assertEquals(Visibility.SHOWN, d.visibility)
+        assertFalse(d.dimmed)
+        assertNull(d.wakeAt)
+
+        val machine = shownMachine()
+        machine.onTouch(1_000L)
+        val bubble = PetBubble(id = "b1", text = "你好", kind = "speech", untilMs = 30_000L)
+        machine.onPush(push(bubble = bubble), 1_000L)
+        val during = machine.decide(20_000L)
+        assertFalse(during.dimmed)
+        assertEquals(30_000L, during.wakeAt)
+        assertTrue(machine.decide(30_001L).dimmed)
+    }
+
+    @Test fun legacyNoneMigrationNeverEnablesOverlayAndIsIdempotent() {
+        val old = mapOf(
+            "pack_id" to "none",
+            "overlay_enabled" to true,
+            "always_show" to true,
+            "quiet" to true,
+            "fade" to false,
+            "size_key" to "custom:36",
+            "custom_last_dp" to 36f,
+            "hidden_until" to 9_999L,
+        )
+        val plan = com.deepy.pet.data.PetMigration.plan(old)
+        assertTrue("always_show" in plan.removeKeys)
+        assertEquals("deepy-whale", plan.updates["pack_id"])
+        assertEquals(false, plan.updates["overlay_enabled"])
+        val migrated = (old - plan.removeKeys) + plan.updates
+        assertEquals(setOf("pack_id", "overlay_enabled"), plan.updates.keys)
+        assertEquals("deepy-whale", migrated["pack_id"])
+        assertEquals(false, migrated["overlay_enabled"])
+        assertEquals(true, migrated["quiet"])
+        assertEquals(false, migrated["fade"])
+        assertEquals("custom:36", migrated["size_key"])
+        assertEquals(36f, migrated["custom_last_dp"])
+        assertEquals(9_999L, migrated["hidden_until"])
+
+        val again = com.deepy.pet.data.PetMigration.plan(migrated)
+        assertFalse(again.changed)
+
+        // A legacy default with overlay on still turns off when the old pack was "none".
+        val enabledPlan = com.deepy.pet.data.PetMigration.plan(mapOf("pack_id" to "none"))
+        assertEquals(false, enabledPlan.updates["overlay_enabled"])
+    }
+
+    @Test fun repeatedCellAnimationUsesFrameCellNotPlaybackIndex() {
+        val anim = PetAnimation(
+            name = "idle",
+            sheet = "idle.png",
+            frameW = 10,
+            frameH = 10,
+            cols = 3,
+            box = PetBox(0f, 0f, 10f, 10f),
+            frames = listOf(PetFrame(cell = 5, ms = 100), PetFrame(cell = 2, ms = 100), PetFrame(cell = 5, ms = 100)),
+            loop = true,
+        )
+        assertEquals(5, anim.cellAt(0))
+        assertEquals(2, anim.cellAt(1))
+        assertEquals(5, anim.cellAt(2))
+        assertNull(anim.cellAt(3))
+        assertEquals(2 to 1, anim.cellGrid(anim.cellAt(0)!!))
+        assertEquals(2 to 0, anim.cellGrid(anim.cellAt(1)!!))
+        assertEquals(2 to 1, anim.cellGrid(anim.cellAt(2)!!))
+    }
+
+    @Test fun customSizeLimitsAndRememberedPreference() {
+        assertEquals(15f, PetSize.CUSTOM_MIN)
+        assertEquals(90f, PetSize.CUSTOM_MAX)
+        assertEquals(30f, PetSize.DEFAULT_CUSTOM_DP)
+        assertEquals(36f, PetSize.customDp("custom:36"))
+        assertEquals(15f, PetSize.customDp("custom:1"))
+        assertEquals(90f, PetSize.customDp("custom:200"))
+        assertNull(PetSize.customDp("small"))
+        assertNull(PetSize.customDp("custom:abc"))
+
+        assertEquals(36f, PetSize.dpOf("custom:36"))
+        assertEquals(40f, PetSize.dpOf("large"))
+        assertEquals(30f, PetSize.dpOf("unknown"))
+
+        // Remembered custom height restores when switching away and back; presets clamp too.
+        assertEquals(36f, PetSize.rememberedCustomDp("custom:36", 20f))
+        assertEquals(42f, PetSize.rememberedCustomDp("small", 42f))
+        assertEquals(30f, PetSize.rememberedCustomDp("medium", null))
+        assertEquals(90f, PetSize.rememberedCustomDp(null, 200f))
+        assertEquals(15f, PetSize.rememberedCustomDp(null, -5f))
+        assertEquals(30f, PetSize.rememberedCustomDp(null, Float.NaN))
+    }
+
+    @Test fun stillPlayerNeedsNoPerFrameScheduling() {
+        val anim = PetAnimation(
+            name = "idle",
+            sheet = "idle.png",
+            frameW = 10,
+            frameH = 10,
+            cols = 2,
+            box = PetBox(0f, 0f, 10f, 10f),
+            frames = listOf(PetFrame(0, 100), PetFrame(1, 100)),
+            loop = true,
+        )
+        val calmPlayer = PetPlayer(Random(1))
+        calmPlayer.still = true
+        calmPlayer.setState(anim, emptyList(), null, now = 1_000L)
+        val first = calmPlayer.frame(1_000L)!!
+        assertEquals(0, first.index)
+        assertNull(first.nextInMs)
+        val later = calmPlayer.frame(1_500L)!!
+        assertEquals(0, later.index)
+        assertNull(later.nextInMs)
+
+        val activePlayer = PetPlayer(Random(1))
+        activePlayer.still = true
+        activePlayer.setState(anim, null, null, now = 1_000L)
+        val active = activePlayer.frame(1_100L)!!
+        assertEquals(0, active.index)
+        assertNull(active.nextInMs)
+
+        // A one-shot reaction still schedules one wake at its end, not per frame.
+        calmPlayer.react(anim, loop = false, now = 2_000L)
+        val reaction = calmPlayer.frame(2_050L)!!
+        assertEquals(0, reaction.index)
+        assertEquals(150L, reaction.nextInMs)
+        val backToIdle = calmPlayer.frame(2_200L)!!
+        assertEquals(anim, backToIdle.anim)
+        assertNull(backToIdle.nextInMs)
+    }
+
+    @Test fun staleAsyncLoadTokenIsRejected() {
+        val gate = RequestGate()
+        val old = gate.next()
+        val newest = gate.next()
+        assertFalse(gate.isCurrent(old))
+        assertTrue(gate.isCurrent(newest))
+        gate.cancel()
+        assertFalse(gate.isCurrent(newest))
+        val after = gate.next()
+        assertTrue(gate.isCurrent(after))
+        assertFalse(gate.isCurrent(old))
     }
 }
