@@ -57,6 +57,10 @@ class PetPrefs(context: Context) {
         get() = sp.getBoolean(K_AUTO_TUCK, false)
         set(v) { sp.edit().putBoolean(K_AUTO_TUCK, v).apply() }
 
+    var roamEnabled: Boolean
+        get() = sp.getBoolean(K_ROAM_ENABLED, false)
+        set(v) { sp.edit().putBoolean(K_ROAM_ENABLED, v).apply() }
+
     var fade: Boolean
         get() = sp.getBoolean(K_FADE, true)
         set(v) { sp.edit().putBoolean(K_FADE, v).apply() }
@@ -123,6 +127,7 @@ class PetPrefs(context: Context) {
         private const val K_QUIET = "quiet"
         private const val K_FADE = "fade"
         private const val K_AUTO_TUCK = "auto_tuck"
+        private const val K_ROAM_ENABLED = "roam_enabled"
         private const val K_OVERLAY = "overlay_enabled"
         private const val K_AGENT = "agent_control"
         private const val K_PENDING_ENABLE = "pending_overlay_enable"

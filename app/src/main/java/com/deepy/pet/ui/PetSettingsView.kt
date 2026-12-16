@@ -70,6 +70,7 @@ class PetSettingsView(private val activity: MainActivity) : ScrollView(activity)
     private lateinit var quietSwitch: SwitchCompat
     private lateinit var fadeSwitch: SwitchCompat
     private lateinit var autoTuckSwitch: SwitchCompat
+    private lateinit var roamSwitch: SwitchCompat
     private lateinit var agentRow: Ui.Row
     private lateinit var agentSwitch: SwitchCompat
     private lateinit var agentInfo: LinearLayout
@@ -469,6 +470,18 @@ class PetSettingsView(private val activity: MainActivity) : ScrollView(activity)
         }
         autoTuckSwitch = tuckRow.second
         card.addView(tuckRow.first)
+        card.addView(Ui.divider(activity, palette))
+
+        val roamRow = interactionRow(
+            R.string.roam_hop,
+            R.string.roam_hop_hint,
+            prefs.roamEnabled,
+        ) { checked ->
+            prefs.roamEnabled = checked
+            PetOverlayService.refresh(activity)
+        }
+        roamSwitch = roamRow.second
+        card.addView(roamRow.first)
         content.addView(card, lp())
     }
 
@@ -631,6 +644,7 @@ class PetSettingsView(private val activity: MainActivity) : ScrollView(activity)
         setSwitchChecked(quietSwitch, prefs.quiet)
         setSwitchChecked(fadeSwitch, prefs.fade)
         setSwitchChecked(autoTuckSwitch, prefs.autoTuck)
+        setSwitchChecked(roamSwitch, prefs.roamEnabled)
         sizeSeg.select(initialSizeIndex())
         refreshMcpUi()
     }

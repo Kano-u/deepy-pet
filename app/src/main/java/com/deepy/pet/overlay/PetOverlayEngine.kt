@@ -30,6 +30,7 @@ import com.deepy.pet.pet.DropAim
 import com.deepy.pet.pet.EdgeSnap
 import com.deepy.pet.pet.OverlayMachine
 import com.deepy.pet.pet.PetFrames
+import com.deepy.pet.pet.PetAnimation
 import com.deepy.pet.pet.PetPlayer
 import com.deepy.pet.pet.PetPush
 import com.deepy.pet.pet.PetRuntime
@@ -64,6 +65,10 @@ class PetOverlayEngine(private val context: Context) {
         const val TARGET_DP = 56f
         const val TARGET_GAP_DP = 28f
         const val BUBBLE_DP = 250f
+        const val ROAM_MIN_GAP_MS = 15_000L
+        const val ROAM_MAX_GAP_MS = 40_000L
+        const val ROAM_IDLE_MS = 10_000L
+        const val ROAM_MOVE_MS = 700L
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -195,6 +200,7 @@ class PetOverlayEngine(private val context: Context) {
             return
         }
         hostFailed = false
+        cancelRoam()
         dock = Dock(if (prefs.side == "left") Side.LEFT else Side.RIGHT, prefs.yFraction.coerceIn(0f, 1f))
         val id = prefs.packId
         val key = "$id|${prefs.sizeKey}|$density"
@@ -245,6 +251,7 @@ class PetOverlayEngine(private val context: Context) {
         if (dragging) {
             cancelDrag()
         } else {
+            cancelRoam()
             cancelMove()
             cancelPeek()
             dismissMenu(false)
@@ -342,6 +349,7 @@ class PetOverlayEngine(private val context: Context) {
         runtime = null
         runCatching { context.unregisterReceiver(screenReceiver) }
         main.removeCallbacksAndMessages(null)
+        cancelRoam()
         cancelPeek()
         cancelMove()
         detachVisuals()
@@ -446,12 +454,15 @@ class PetOverlayEngine(private val context: Context) {
             syncMachineClock(now)
             if (machine.appForeground != isForeground) machine.onForeground(isForeground, now)
             val decision = machine.decide(now)
+            if (roaming && (decision.visibility != Visibility.SHOWN || decision.bubble != null ||
+                    menuView != null || !animationsOn())) cancelRoam()
             when (decision.visibility) {
                 Visibility.HIDDEN, Visibility.PAUSED -> detachVisuals()
                 Visibility.SHOWN -> show(decision, now)
             }
             PetOverlayService.updateNotification(context, packFailed)
             scheduleNext(decision, now)
+            scheduleRoam(decision, now)
         } finally {
             evaluating = false
             if (reevaluate) {
@@ -518,6 +529,7 @@ class PetOverlayEngine(private val context: Context) {
                 player.react(anim, p.reactionLoop, now)
             }
         }
+        if (roaming) roamAnimation()?.let { player.react(it, loop = true, now) }
         player.still = !animationsOn()
         petView?.blends = animationsOn()
     }
@@ -634,6 +646,7 @@ class PetOverlayEngine(private val context: Context) {
             dropAim.clear()
             pressed = false
             removeFrameRun()
+            cancelRoam()
             cancelMove()
             cancelPeek()
             dismissMenu(false, animated = false)
@@ -792,6 +805,7 @@ class PetOverlayEngine(private val context: Context) {
 
     private fun tuck() {
         if (!prefs.autoTuck) return
+        if (roaming) return
         val v = petView ?: return
         if (tucked) {
             if (!peeking && !pressed) schedulePeek()
@@ -966,6 +980,83 @@ class PetOverlayEngine(private val context: Context) {
         val a = moveAnim
         moveAnim = null
         a?.cancel()
+    }
+
+    // ---- opt-in hopping roam ----------------------------------------------------------------------
+    private var roamWait: Runnable? = null
+    private var roaming = false
+    private fun roamBlocked(decision: Decision, now: Long): Boolean =
+        !prefs.roamEnabled || decision.visibility != Visibility.SHOWN || !animationsOn() ||
+            tucked || peeking || pressed || dragging || menuView != null || bubbleView != null ||
+            machine.last?.reaction != null || roaming
+
+    private fun canRoam(decision: Decision, now: Long): Boolean =
+        !roamBlocked(decision, now) && now - lastActivityAt >= ROAM_IDLE_MS
+
+    private fun roamAnimation(): PetAnimation? = loaded?.pack?.primary("roam", 0)
+
+    private fun cancelRoamWait() {
+        roamWait?.let { main.removeCallbacks(it) }
+        roamWait = null
+    }
+
+    private fun scheduleRoam(decision: Decision, now: Long) {
+        if (roamBlocked(decision, now)) {
+            cancelRoamWait()
+            return
+        }
+        if (roamWait != null) return
+        val idleAt = lastActivityAt + ROAM_IDLE_MS
+        if (now < idleAt) {
+            val r = Runnable { roamWait = null; evaluate() }
+            roamWait = r
+            main.postDelayed(r, idleAt - now)
+        } else {
+            val delay = ROAM_MIN_GAP_MS + random.nextLong(ROAM_MAX_GAP_MS - ROAM_MIN_GAP_MS)
+            val r = Runnable {
+                roamWait = null
+                if (canRoam(decision, SystemClock.uptimeMillis())) startRoam()
+                else evaluate()
+            }
+            roamWait = r
+            main.postDelayed(r, delay)
+        }
+    }
+
+    private fun startRoam() {
+        val l = loaded ?: return
+        if (petView == null || petParams == null) return
+        val anim = roamAnimation() ?: return
+        val area = safeArea()
+        val margin = marginPx() + hugPx()
+        val frame = l.frames.cell(anim)
+        if (frame.width <= 0 || frame.height <= 0) return
+        val minX = EdgeSnap.minX(area, margin) - frame.left
+        val maxX = EdgeSnap.maxX(area, frame.width, margin) - frame.left
+        val minY = EdgeSnap.minY(area, margin) - frame.top
+        val maxY = EdgeSnap.maxY(area, frame.height, margin) - frame.top
+        if (minX >= maxX || minY >= maxY) return
+        val target = WindowPos(random.nextInt(minX, maxX + 1), random.nextInt(minY, maxY + 1))
+        roaming = true
+        player.react(anim, loop = true, SystemClock.uptimeMillis())
+        frameTick()
+        animateRest(target, ROAM_MOVE_MS) {
+            if (!roaming) return@animateRest
+            player.endReaction()
+            lastReactionKey = null
+            lastActivityAt = SystemClock.uptimeMillis()
+            roaming = false
+            evaluate()
+        }
+    }
+
+    private fun cancelRoam() {
+        cancelRoamWait()
+        if (roaming) {
+            roaming = false
+            player.endReaction()
+            lastReactionKey = null
+        }
     }
 
     private fun removeFrameRun() {
@@ -1335,6 +1426,7 @@ class PetOverlayEngine(private val context: Context) {
 
     private fun pressStart() {
         if (detaching) return
+        cancelRoam()
         pressed = true
         val now = SystemClock.uptimeMillis()
         machine.onTouch(now)
@@ -1361,6 +1453,7 @@ class PetOverlayEngine(private val context: Context) {
         val area = safeArea()
         machine.onTouch(now)
         lastActivityAt = now
+        cancelRoam()
         cancelMove()
         cancelPeek()
         tucked = false

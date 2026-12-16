@@ -111,11 +111,11 @@ class PetFrames(
 
     companion object {
         /**
-         * Every animation the out-of-app pet may show (roam aside: it doesn't roam) gets a frame
-         * that holds its whole cell, and a body to touch.
+         * Every animation the out-of-app pet may show gets a frame that holds its whole cell, and a
+         * body to touch. Roam animations are included so the optional hopping roam isn't clipped.
          */
         fun of(pack: PetPack, restBox: PetBox, k: Float): PetFrames {
-            val shown = pack.usedAnimations(skipStates = setOf("roam")).mapNotNull { pack.animations[it] }
+            val shown = pack.usedAnimations().mapNotNull { pack.animations[it] }
             return PetFrames(
                 restBox, k, pack.reaction("drag"), shown, pack.contentBox,
                 shown.associate { it.name to pack.hitBoxFor(it) },

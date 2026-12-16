@@ -35,6 +35,8 @@
     <string name="fade_idle_hint">闲置 10 秒后降低透明度</string>
     <string name="auto_tuck">自动缩边</string>
     <string name="auto_tuck_hint">闲置 30 秒后藏到屏幕边缘</string>
+    <string name="roam_hop">跳跳游走</string>
+    <string name="roam_hop_hint">开启后偶尔像鲸鱼一样跳到屏幕各处</string>
 
     <string name="menu_change_pet">换宠物</string>
     <string name="menu_hide_hour">藏起来 1 小时</string>
