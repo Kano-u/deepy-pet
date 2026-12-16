@@ -280,9 +280,66 @@ class PetOverlayEngine(private val context: Context) {
         if (!foreground) lastActivityAt = now
         evaluate()
     }
+    // ---- Agent control (MCP) ---------------------------------------------------------------------
+
+    private fun runningRuntime(): PetRuntime =
+        runtime?.takeIf { started } ?: throw IllegalStateException("桌宠未运行")
+
+    private fun visibilityName(v: Visibility): String = when (v) {
+        Visibility.SHOWN -> "shown"
+        Visibility.HIDDEN -> "hidden"
+        Visibility.PAUSED -> "paused"
+    }
+
+    fun agentSnapshot(): AgentSnapshot {
+        val rt = runningRuntime()
+        val now = SystemClock.uptimeMillis()
+        val state = rt.agentState(now)
+        val decision = machine.peek(now)
+        val bubble = rt.currentBubble(now)
+        val pack = loaded?.pack
+        return AgentSnapshot(
+            petName = pack?.name,
+            packId = if (pack != null) prefs.packId else null,
+            visibility = visibilityName(decision.visibility),
+            visibilityReason = decision.why,
+            state = state.state,
+            tier = state.tier,
+            stateExpiresInMs = state.expiresInMs,
+            quiet = prefs.quiet,
+            bubble = if (prefs.quiet) null else bubble?.let {
+                AgentBubbleSnapshot(it.text, it.remaining(now))
+            },
+        )
+    }
+
+    fun setAgentState(state: String, tier: Int, ttlSeconds: Int?): AgentSnapshot {
+        val rt = runningRuntime()
+        rt.setAgentState(state, tier, ttlSeconds)
+        return agentSnapshot()
+    }
+
+    fun sayAgent(text: String, ttlSeconds: Int): AgentSayResult {
+        val rt = runningRuntime()
+        val now = SystemClock.uptimeMillis()
+        if (prefs.quiet) return AgentSayResult(false, "quiet", null, null)
+        val decision = machine.peek(now)
+        if (decision.visibility != Visibility.SHOWN) {
+            val why = "${visibilityName(decision.visibility)}: ${decision.why}"
+            return AgentSayResult(false, null, why, null)
+        }
+        if (!rt.sayAgent(text, ttlSeconds)) {
+            return AgentSayResult(false, "quiet", null, null)
+        }
+        val slot = rt.currentBubble(now)
+        return AgentSayResult(true, null, null, slot?.remaining(now))
+    }
+
 
     fun destroy() {
         started = false
+        runtime?.reset()
+        runtime = null
         runCatching { context.unregisterReceiver(screenReceiver) }
         main.removeCallbacksAndMessages(null)
         cancelPeek()

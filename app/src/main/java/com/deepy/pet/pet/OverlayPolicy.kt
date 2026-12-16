@@ -133,9 +133,15 @@ class OverlayMachine {
         return if (shown) withDim(d, now) else d
     }
 
+    /** Non-mutating visibility query for snapshots; unlike [decide] it never advances timing. */
+    fun peek(now: Long): Decision {
+        val d = rule(now)
+        return if (d.visibility == Visibility.SHOWN) withDim(d, now) else d
+    }
+
     private fun withDim(d: Decision, now: Long): Decision {
         val p = last
-        if (p?.fade == false || d.bubble != null || holding) return d
+        if (p?.calm != true || p.fade == false || d.bubble != null || holding) return d
         val dimAt = lastCallAt + DIM_AFTER_MS
         if (now >= dimAt) return d.copy(dimmed = true)
         return d.copy(wakeAt = listOfNotNull(d.wakeAt, dimAt).minOrNull())

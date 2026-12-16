@@ -18,21 +18,36 @@ import com.deepy.pet.MainActivity
 import com.deepy.pet.R
 import com.deepy.pet.data.PetLibrary
 import com.deepy.pet.data.PetPrefs
+import com.deepy.pet.mcp.McpHttpServer
+import com.deepy.pet.mcp.McpProtocol
+import java.net.BindException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+sealed class McpStatus {
+    object Stopped : McpStatus()
+    data class Running(val port: Int) : McpStatus()
+    data class Failed(val reason: String) : McpStatus()
+}
+
 /** Keeps the pet alive and owns the single [PetOverlayEngine] for this process. */
 class PetOverlayService : Service() {
+    private var mcpServer: McpHttpServer? = null
+    private var mcpProtocol: McpProtocol? = null
     companion object {
         private const val CHANNEL_ID = "pet_overlay"
         private const val NOTIF_ID = 1001
         private const val ACTION_STOP = "com.deepy.pet.action.STOP_OVERLAY"
+        private const val ACTION_REFRESH_MCP = "com.deepy.pet.action.REFRESH_MCP"
 
         @Volatile private var appForeground = false
         private var active: PetOverlayEngine? = null
         private var lastNotifKey: String? = null
         @Volatile private var startRequested = false
+        @Volatile private var mcpStatusValue: McpStatus = McpStatus.Stopped
+
+        fun mcpStatus(): McpStatus = mcpStatusValue
 
         fun start(context: Context) {
             if (!PetPrefs(context).overlayEnabled) return
@@ -58,6 +73,24 @@ class PetOverlayService : Service() {
                 engine.refresh(reloadPack)
             } else if (PetPrefs(context).overlayEnabled) {
                 start(context)
+            }
+        }
+
+        /** Applies the MCP toggle immediately when the pet service is alive; never starts the pet itself. */
+        fun refreshMcp(context: Context) {
+            val prefs = PetPrefs(context)
+            if (!prefs.agentEnabled) {
+                mcpStatusValue = McpStatus.Stopped
+            }
+            val engine = active
+            if (engine == null) {
+                if (!prefs.overlayEnabled) mcpStatusValue = McpStatus.Stopped
+                return
+            }
+            runCatching {
+                context.startService(
+                    Intent(context, PetOverlayService::class.java).setAction(ACTION_REFRESH_MCP),
+                )
             }
         }
 
@@ -142,6 +175,7 @@ class PetOverlayService : Service() {
             prefs.overlayEnabled = false
             prefs.pendingEnable = false
             prefs.unhide()
+            stopMcp()
             active?.destroy()
             active = null
             startRequested = false
@@ -152,6 +186,7 @@ class PetOverlayService : Service() {
         }
         val prefs = PetPrefs(this)
         if (!prefs.overlayEnabled) {
+            stopMcp()
             active?.destroy()
             active = null
             startRequested = false
@@ -167,10 +202,12 @@ class PetOverlayService : Service() {
             engine.setAppForeground(appForeground)
             engine.start()
         }
+        syncMcp()
         return START_STICKY
     }
 
     override fun onDestroy() {
+        stopMcp()
         active?.destroy()
         active = null
         startRequested = false
@@ -184,6 +221,43 @@ class PetOverlayService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    /** Starts, keeps, or stops the MCP listener according to prefs and the live pet engine. */
+    private fun syncMcp() {
+        val prefs = PetPrefs(this)
+        val engine = active
+        if (!prefs.agentEnabled || !prefs.overlayEnabled || engine == null) {
+            stopMcp()
+            return
+        }
+        if (mcpServer?.isRunning == true) return
+        stopMcp()
+        val protocol = McpProtocol(PetAgentControl(engine))
+        val server = McpHttpServer(protocol)
+        try {
+            server.start()
+            mcpServer = server
+            mcpProtocol = protocol
+            mcpStatusValue = McpStatus.Running(server.boundPort)
+        } catch (e: Exception) {
+            runCatching { server.stop() }
+            mcpServer = null
+            mcpProtocol = null
+            val reason = if (e is BindException) {
+                getString(R.string.mcp_port_in_use, server.requestedPort)
+            } else {
+                getString(R.string.mcp_start_failed, e.message ?: e.javaClass.simpleName)
+            }
+            mcpStatusValue = McpStatus.Failed(reason)
+        }
+    }
+
+    private fun stopMcp() {
+        runCatching { mcpServer?.stop() }
+        mcpServer = null
+        mcpProtocol = null
+        mcpStatusValue = McpStatus.Stopped
+    }
 
     private fun startForegroundCompat() {
         val notification = buildNotification(this, PetPrefs(this), packFailed = false)

@@ -24,9 +24,12 @@ import com.deepy.pet.data.PetImporter
 import com.deepy.pet.data.PetLibrary
 import com.deepy.pet.data.PetMigration
 import com.deepy.pet.data.PetPrefs
+import com.deepy.pet.overlay.McpStatus
 import com.deepy.pet.overlay.PetOverlayService
 import com.deepy.pet.pet.PetSize
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -67,6 +70,10 @@ class PetSettingsView(private val activity: MainActivity) : ScrollView(activity)
     private lateinit var quietSwitch: SwitchCompat
     private lateinit var fadeSwitch: SwitchCompat
     private lateinit var autoTuckSwitch: SwitchCompat
+    private lateinit var agentRow: Ui.Row
+    private lateinit var agentSwitch: SwitchCompat
+    private lateinit var agentInfo: LinearLayout
+    private lateinit var agentLan: TextView
 
     private var updating = false
     private var importing = false
@@ -145,6 +152,7 @@ class PetSettingsView(private val activity: MainActivity) : ScrollView(activity)
         buildPetSection()
         buildSizeSection()
         buildInteractionSection()
+        buildAgentSection()
     }
 
     private fun buildTotalSwitch() {
@@ -464,6 +472,65 @@ class PetSettingsView(private val activity: MainActivity) : ScrollView(activity)
         content.addView(card, lp())
     }
 
+    private fun buildAgentSection() {
+        content.addView(
+            Ui.sectionTitle(activity, palette, activity.getString(R.string.mcp_title)),
+            lp(topDp = 24f, bottomDp = 10f),
+        )
+        val card = Ui.Card(activity, palette)
+        val (row, sw) = interactionRow(
+            R.string.mcp_toggle,
+            R.string.mcp_off_subtitle,
+            prefs.agentEnabled,
+        ) { checked ->
+            prefs.agentEnabled = checked
+            PetOverlayService.refreshMcp(activity)
+            refreshMcpUi()
+            postDelayed({ refreshMcpUi() }, 350)
+        }
+        agentRow = row
+        agentSwitch = sw
+        card.addView(row)
+
+        agentInfo = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(2f), 0, dp(10f))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        agentLan = Ui.textView(activity, "", 12.5f, palette.muted).apply {
+            setTextIsSelectable(true)
+            setLineSpacing(dp(2f).toFloat(), 1.15f)
+        }
+        agentInfo.addView(
+            agentLan,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+        val usb = Ui.textView(
+            activity,
+            activity.getString(R.string.mcp_connect_usb),
+            12.5f,
+            palette.muted,
+        ).apply {
+            setTextIsSelectable(true)
+            setLineSpacing(dp(2f).toFloat(), 1.15f)
+        }
+        agentInfo.addView(
+            usb,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(6f) },
+        )
+        card.addView(agentInfo)
+        content.addView(card, lp())
+    }
+
     private fun interactionRow(
         titleRes: Int,
         subtitleRes: Int,
@@ -497,6 +564,7 @@ class PetSettingsView(private val activity: MainActivity) : ScrollView(activity)
         }
         skipEnsureOnResume = false
         refreshUi()
+        postDelayed({ refreshMcpUi() }, 350)
     }
 
     /** Called after returning from the system overlay-permission page. */
@@ -564,7 +632,48 @@ class PetSettingsView(private val activity: MainActivity) : ScrollView(activity)
         setSwitchChecked(fadeSwitch, prefs.fade)
         setSwitchChecked(autoTuckSwitch, prefs.autoTuck)
         sizeSeg.select(initialSizeIndex())
+        refreshMcpUi()
     }
+    private fun refreshMcpUi() {
+        val enabled = prefs.agentEnabled
+        setSwitchChecked(agentSwitch, enabled)
+        val status = PetOverlayService.mcpStatus()
+        val canDraw = Settings.canDrawOverlays(activity)
+        val needsPet = !prefs.overlayEnabled || !canDraw
+        val subtitle = when {
+            !enabled -> activity.getString(R.string.mcp_off_subtitle)
+            needsPet -> activity.getString(R.string.mcp_needs_pet)
+            status is McpStatus.Running -> activity.getString(R.string.mcp_running, status.port)
+            status is McpStatus.Failed -> status.reason
+            else -> activity.getString(R.string.mcp_starting)
+        }
+        agentRow.setSubtitle(subtitle)
+        agentInfo.visibility = if (enabled) View.VISIBLE else View.GONE
+        if (enabled) {
+            val host = localIpv4Address() ?: "手机IP"
+            agentLan.text = activity.getString(R.string.mcp_connect_lan, host)
+        }
+    }
+
+    private fun localIpv4Address(): String? {
+        return try {
+            var fallback: String? = null
+            val interfaces = NetworkInterface.getNetworkInterfaces() ?: return null
+            for (networkInterface in interfaces) {
+                if (!networkInterface.isUp || networkInterface.isLoopback) continue
+                for (address in networkInterface.inetAddresses) {
+                    if (address !is Inet4Address || address.isLoopbackAddress) continue
+                    val host = address.hostAddress ?: continue
+                    if (address.isSiteLocalAddress) return host
+                    if (fallback == null) fallback = host
+                }
+            }
+            fallback
+        } catch (e: Exception) {
+            null
+        }
+    }
+
 
     private fun setSwitchChecked(switch: SwitchCompat, checked: Boolean) {
         if (switch.isChecked == checked) return
@@ -589,6 +698,7 @@ class PetSettingsView(private val activity: MainActivity) : ScrollView(activity)
             activity.requestNotificationPermissionIfNeeded()
             PetOverlayService.start(activity)
             refreshUi()
+            postDelayed({ refreshMcpUi() }, 350)
         } else {
             prefs.pendingEnable = true
             overlaySwitch.isChecked = false

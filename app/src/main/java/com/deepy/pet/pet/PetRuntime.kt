@@ -23,10 +23,15 @@ class PetRuntime(
     private val random = Random.Default
     private var pack: PetPack? = null
     private var bubble: SpeechSlot? = null
+    private val agent = AgentPresence()
+    private var bubbleSeq = 0L
     private var reactionKey: String? = null
     private var reactionLoop = false
 
     private val bubbleOff = Runnable { clearBubble() }
+    private val agentOff = Runnable {
+        if (agent.expireIfDue(SystemClock.uptimeMillis())) publish(reactionKey, reactionLoop)
+    }
     private val reactionOff = Runnable {
         reactionKey = null
         reactionLoop = false
@@ -111,7 +116,40 @@ class PetRuntime(
         }
     }
 
+    fun setAgentState(state: String, tier: Int, ttlSeconds: Int?) {
+        val now = SystemClock.uptimeMillis()
+        main.removeCallbacks(agentOff)
+        val ttlMs = ttlSeconds?.let { it * 1_000L }
+        agent.set(state, tier, ttlMs, now)
+        if (agent.expiresAt != null) main.postDelayed(agentOff, ttlMs!! + 20L)
+        publish(reactionKey, reactionLoop)
+    }
+
+    fun clearAgentState() {
+        main.removeCallbacks(agentOff)
+        agent.clear()
+        publish(reactionKey, reactionLoop)
+    }
+
+    /** Snapshot for MCP; lazily expires the state so readers never see a stale deadline. */
+    fun agentState(now: Long = SystemClock.uptimeMillis()): AgentRuntimeState {
+        if (agent.expireIfDue(now)) publish(reactionKey, reactionLoop)
+        return agent.snapshot(now)
+    }
+
+    fun currentBubble(now: Long = SystemClock.uptimeMillis()): SpeechSlot? =
+        bubble?.takeIf { now < it.showUntil }
+
+    /** Shows an Agent-owned bubble. Returns false in quiet mode; hidden checks live in the engine. */
+    fun sayAgent(text: String, ttlSeconds: Int): Boolean {
+        if (prefs.quiet) return false
+        bubble(text, ttlSeconds * 1_000L, agent = true)
+        return true
+    }
+
     fun reset() {
+        main.removeCallbacks(agentOff)
+        agent.clear()
         clearBubble()
         clearReaction()
         publish(null, false)
@@ -140,11 +178,12 @@ class PetRuntime(
         reactionLoop = false
     }
 
-    private fun bubble(text: String, ttlMs: Long) {
+    private fun bubble(text: String, ttlMs: Long, agent: Boolean = false) {
         if (prefs.quiet) return
         val now = SystemClock.uptimeMillis()
-        val ttl = ttlMs.coerceIn(1_800L, 5_000L)
-        val slot = SpeechSlot(text, now, now + ttl, now + ttl)
+        val ttl = if (agent) ttlMs.coerceIn(1_000L, 30_000L) else ttlMs.coerceIn(1_800L, 5_000L)
+        val id = if (agent) "agent-${++bubbleSeq}-${now}" else "local-${now}"
+        val slot = SpeechSlot(id, text, now, now + ttl, now + ttl, agent)
         main.removeCallbacks(bubbleOff)
         bubble = slot
         // A speech bubble is more important than a small reaction; publish together.
@@ -162,15 +201,16 @@ class PetRuntime(
     private fun publish(reaction: String?, loop: Boolean) {
         val p = pack
         val now = SystemClock.uptimeMillis()
+        val packId = if (p != null) prefs.packId else null
         val visibleBubble = bubble?.takeIf { now < it.showUntil }
         emit(
             PetPush(
-                packId = if (p != null) prefs.packId else null,
-                state = PetPack.IDLE,
-                tier = 0,
+                packId = packId,
+                state = agent.state,
+                tier = agent.tier,
                 bubble = visibleBubble?.let {
                     PetBubble(
-                        id = "local-${it.shownAt}",
+                        id = it.id,
                         text = it.text,
                         kind = "speech",
                         untilMs = it.showUntil,
@@ -188,10 +228,12 @@ class PetRuntime(
 
 /** A speech bubble with a fixed lifetime on screen. */
 class SpeechSlot(
+    val id: String,
     val text: String,
     val shownAt: Long,
     val showUntil: Long,
     val wakeAt: Long,
+    val agent: Boolean = false,
 ) {
     /** Remaining milliseconds, for scheduling the next machine tick. */
     fun remaining(now: Long): Long = (showUntil - now).coerceAtLeast(0)

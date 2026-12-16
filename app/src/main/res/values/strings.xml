@@ -79,4 +79,14 @@
     <string name="a11y_select_pet">选择 %1$s</string>
     <string name="a11y_import_pet">导入宠物</string>
     <string name="a11y_preview">当前宠物预览，点击互动</string>
+    <string name="mcp_title">Agent 控制（MCP）</string>
+    <string name="mcp_toggle">允许 Agent 控制桌宠</string>
+    <string name="mcp_off_subtitle">通过 MCP 让 Agent 设置桌宠状态和气泡</string>
+    <string name="mcp_needs_pet">请先开启「显示桌宠」，开启后生效</string>
+    <string name="mcp_running">已在 0.0.0.0:%1$d 端口监听 · 局域网可访问</string>
+    <string name="mcp_starting">正在启动 MCP 服务…</string>
+    <string name="mcp_connect_lan">局域网：http://%1$s:8765/mcp</string>
+    <string name="mcp_connect_usb" formatted="false">USB：adb forward tcp:8765 tcp:8765 后访问 http://127.0.0.1:8765/mcp</string>
+    <string name="mcp_port_in_use">端口 %1$d 已被占用</string>
+    <string name="mcp_start_failed">启动失败：%1$s</string>
 </resources>

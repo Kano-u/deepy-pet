@@ -117,10 +117,12 @@ class PetInteractionTest {
         quiet: Boolean = false,
         bubble: PetBubble? = null,
         reaction: String? = null,
+        state: String = PetPack.IDLE,
+        tier: Int = 0,
     ) = PetPush(
         packId = "deepy-whale",
-        state = PetPack.IDLE,
-        tier = 0,
+        state = state,
+        tier = tier,
         bubble = bubble,
         quiet = quiet,
         fade = fade,
@@ -195,6 +197,38 @@ class PetInteractionTest {
         assertFalse(justBefore.dimmed)
         assertEquals(11_000L, justBefore.wakeAt)
         assertTrue(machine.decide(11_000L).dimmed)
+    }
+
+    @Test fun nonIdleAgentStateStaysClearAndBlocksIdleTuckUntilIdleReturns() {
+        val machine = shownMachine()
+        machine.onPush(push(state = "working", tier = 2), 1_000L)
+        machine.onTouch(1_000L)
+        val working = machine.decide(60_000L)
+        assertEquals(Visibility.SHOWN, working.visibility)
+        assertFalse(working.dimmed)
+        val workingPush = machine.last!!
+        assertEquals("working", workingPush.state)
+        assertEquals(2, workingPush.tier)
+        assertFalse(workingPush.calm)
+        assertFalse(
+            TuckRules.canIdleTuck(
+                true, true, calm = workingPush.calm, pressed = false, dragging = false,
+                menuOpen = false, bubbleVisible = false, tucked = false,
+            ),
+        )
+
+        machine.onPush(push(state = PetPack.IDLE), 60_000L)
+        machine.onTouch(60_000L)
+        val idlePush = machine.last!!
+        assertTrue(idlePush.calm)
+        assertTrue(
+            TuckRules.canIdleTuck(
+                true, true, calm = idlePush.calm, pressed = false, dragging = false,
+                menuOpen = false, bubbleVisible = false, tucked = false,
+            ),
+        )
+        assertFalse(machine.decide(69_999L).dimmed)
+        assertTrue(machine.decide(70_000L).dimmed)
     }
 
     @Test fun fadeOffKeepsFullOpacityAndBubblePreventsDim() {
